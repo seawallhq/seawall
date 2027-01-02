@@ -147,7 +147,7 @@ The output has no line for the part `domain`, and none for the cases. `scripts/c
 
 ### range-programs
 
-`make` builds a set of programs of the test range into `bin/` of a new folder, with a list: the set, the commit, the run, the digest of `helper/SHA256SUMS`, and the SHA-256 of each program. The sets are `runner`, `host` and `machines` ([AGENTS.md](../../AGENTS.md), "The integration check"). `host` and `machines` need the output of `helper-build`, because the gateway holds the checksums of the helper.
+`make` builds a set of programs of the test range into `bin/` of a new folder. Next to them, it writes a list with the set, the commit, the run, the digest of `helper/SHA256SUMS`, and the SHA-256 of each program. The sets are `runner`, `host` and `machines` ([AGENTS.md](../../AGENTS.md), "The integration check"). `host` and `machines` need the output of `helper-build`, because the gateway holds the checksums of the helper.
 
 `take` copies sets from the folder `<from>` into `bin/` of a new folder. It first makes each list again, from the bytes of the programs and from its own arguments and helper. When a list is not exactly the same, or a program is missing or is a symbolic link, it copies nothing and exits 1. It gives each copy the mode 0755, because an artifact keeps no mode.
 

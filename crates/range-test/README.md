@@ -76,8 +76,9 @@ With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its who
 A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with the way to run it ("The case copy-shelf" below).
 
 In a daily run and by hand, `scripts/check-integration.sh` builds the programs with `--build` while the machines start.
-A leg of a pull request or of the merge queue takes them from the job `programs`, which builds them with the same code, `crates/xtask/src/programs.rs`.
-Then it starts the built program itself, with every case or with the cases of one leg as `--cases`.
+A leg of a pull request or of the merge queue takes them from the job `programs`.
+That job builds them with the same code, `crates/xtask/src/programs.rs`.
+Then the script starts the built program itself, with every case or with the cases of one leg as `--cases`.
 When `build` runs, it adds `--built <folder>`.
 When `verify-chain` runs, it also adds `--export <dir>/fixes-record --out <dir>/signed-plans-record`.
 [AGENTS.md](../../AGENTS.md) "The integration check" says when it runs which cases.
@@ -1195,7 +1196,7 @@ The log has the seconds that each machine took.
 *   [src/domain/request.rs](src/domain/request.rs): `--lookup-request`.
 *   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env`, the build context of the image `builder` and the records of the zone files.
 *   [src/copies.rs](src/copies.rs): the copies suite: its arguments, the witness, the recordings, the rule for what the witness can see, the cases and the cleanup.
-*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files.
+*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the gateway and executor processes, the calls of the command line and the scratch scope files.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as functions that the unit tests call.
     `full-check` also takes states from `range/plants.toml`, through the loader of `crates/checks`.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, the timed check of `fix-closes` and `--bless-expected`.

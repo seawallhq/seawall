@@ -1,9 +1,9 @@
 //! The shared parts of the ported cases: the machines file and the distributions, the scratch
-//! folder, the builds of the tree and of its changed copies, the gateway and executor processes,
-//! the calls of the command line and the scratch scope files.
+//! folder, the gateway and executor processes, the calls of the command line and the scratch scope
+//! files. The builds are in `xtask::programs`.
 //!
-//! The machines file, the scope edits and the source edits are pure functions with unit tests.
-//! The builds, the processes and the calls use only the standard library.
+//! The machines file and the scope edits are pure functions with unit tests. The
+//! processes and the calls use only the standard library.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

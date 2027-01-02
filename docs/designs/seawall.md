@@ -1846,6 +1846,7 @@ It runs on every pull request and in the merge queue, and not on `main`, because
 Eight legs with virtual machines run at the same time, four with Debian 13 and Ubuntu 24.04 and four with Debian 12 and Ubuntu 22.04.
 Each four divide the cases, and a leg whose cases need only the planted machines starts no other.
 So no case of one leg runs after a case of another, and a fault that needs such an order shows only in the workflow `daily`.
+The job `programs` of the same run builds the programs of these eight legs once, while they start their machines.
 Another leg runs the aarch64 tests of the helper, which need no virtual machine.
 One more leg runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"), when a file changed that the domain range can read.
 A clean rebase of a pull request whose legs passed does not run them again.
@@ -1856,7 +1857,7 @@ On a pull request, the jobs of `ci` ask for the plan of the range too, and run e
 So a change that needs every part can give the merge queue both passes.
 Without a merge queue, a pull request runs every leg.
 The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg of the plan ran and passed or the workflow has a reason to skip them.
-It also fails when a case neither ran nor was left out with a reason.
+It also fails when a case neither ran nor was left out with a reason, or when a set of programs that a leg needs was not built.
 The workflow `daily` runs every test in full once a day and before a release, with all the range cases of two distributions in one order on the same machines.
 It also calls the workflow `copies`, `.github/workflows/copies.yml`, which prepares the tests of a copy of a server.
 The copy machine is not built yet, so a systemd unit with no work runs in its place.
