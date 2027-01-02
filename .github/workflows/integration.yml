@@ -18,11 +18,12 @@
 #
 # The legs run at the same time, and when one fails, GitHub cancels the others:
 #
-# *   newest-checks and newest-restarts: the two groups of the cases of the machine range, on Debian 13 and
-#     Ubuntu 24.04. newest-restarts has the cases that restart a machine or reload its firewall.
-# *   older-checks and older-restarts: the same on Debian 12 and Ubuntu 22.04.
+# *   newest-<name> and older-<name>: the cases of one row of the table range_legs in scripts/check-integration.sh, on
+#     Debian 13 and Ubuntu 24.04, and on Debian 12 and Ubuntu 22.04. To move a case to another leg, change that table
+#     and nothing here. A run has at most ten legs, because the account has 20 jobs at the same time and ci.yml needs
+#     some of them.
 # *   newest and older: every case of the machine range in one order on the same machines. They run in the place of
-#     the four legs above in a daily run and for a release.
+#     the legs above in a daily run and for a release.
 # *   aarch64: the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64, from the packages
 #     qemu-user and qemu-user-binfmt.
 # *   domain: the domain range, the containers of range/domain/. It runs only when a file changed that it can read.
@@ -30,8 +31,8 @@
 #     them no more. The containers are on a network with no way out of the runner.
 #
 # The range test, seawall-range-test (crates/range-test), runs on the range machines of range/, which
-# range/up.sh starts with qemu-kvm, so the legs with machines need /dev/kvm. Each has six machines, or two in
-# the group restarts: twelve in one job would near the memory of the runner and the time limit of the job. The legs run on a GitHub-hosted Linux
+# range/up.sh starts with qemu-kvm, so the legs with machines need /dev/kvm. Each has six machines, or two when its
+# cases need the planted ones only: twelve in one job would near the memory of the runner and the time limit of the job. The legs run on a GitHub-hosted Linux
 # runner, whose user can open /dev/kvm once the udev rule below is in place. CI
 # never reaches the owner's homelab: the job starts its own range on the runner, and the repository never
 # uses self-hosted runners, because there fork code would run on the owner's network. Every job has a
@@ -39,14 +40,16 @@
 #
 # After the range test, scripts/check-integration.sh converts the record of its fix cases and the helper
 # calls of its signed-plans case with seawall-record-trace, and checks them against the TLA+ specs of specs/
-# with everystate conform (step label conform), so these legs install the pinned everystate. The group restarts
-# writes no such record and leaves the step out.
+# with everystate conform (step label conform), so the leg with these cases installs the pinned everystate. The
+# others write no such record and leave the step out.
+#
+# Each leg builds the programs that its own cases use, while its machines start.
 #
 # Only a leg whose cases include verify-chain writes and uploads two records. After a passing range run, the leg
-# newest-checks or newest uploads the checked export of the fix cases' record as the artifact fixes-record
+# newest-gateway or newest uploads the checked export of the fix cases' record as the artifact fixes-record
 # (range/README.md, "The range test"). After any such range run, passing or failing, it uploads the helper calls of the
 # signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so that a failed run's lines up
-# to the failure can be read. The leg older-checks or older uploads the same two as fixes-record-older and
+# to the failure can be read. The leg older-gateway or older uploads the same two as fixes-record-older and
 # signed-plans-record-older. A leg without verify-chain uploads neither.
 name: integration
 
@@ -143,11 +146,11 @@ jobs:
       # A leg that failed ends the run soon, so that the last job reports it.
       fail-fast: true
       matrix:
-        # Each entry has the leg, its part, distributions, group and cases for scripts/check-integration.sh, the suffix of
-        # its artifacts and its time limit in minutes.
+        # Each entry has the leg, its part, distributions and cases for scripts/check-integration.sh, the suffix of its
+        # artifacts and its time limit in minutes.
         include: ${{ fromJSON(needs.plan.outputs.legs) }}
     # A leg with machines: two image downloads of about 1 GB, the release build of seawall-range-test with the
-    # gateways that it builds, and the range run. The undivided legs run every case, so they get 90 minutes, and
+    # programs that its cases use, and the range run. The undivided legs run every case, so they get 90 minutes, and
     # every other leg gets 60. The merge queue waits 90 minutes for a check, and no undivided leg runs there. The
     # leg domain: the image build and the cases. There the value is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
     # for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
@@ -241,7 +244,7 @@ jobs:
       # publishes: gh api repos/mattzcarey/everystate/releases/tags/v0.4.14
       #   --jq '.assets[] | select(.name=="everystate-linux-x64.tar.gz") | .digest'
       - name: Install everystate
-        if: matrix.part == 'machines' && matrix.group != 'restarts'
+        if: matrix.part == 'machines' && (matrix.cases == '' || contains(format(',{0},', matrix.cases), ',verify-chain,'))
         run: |
           dir="${RUNNER_TEMP}/everystate"
           archive="everystate-linux-x64.tar.gz"
@@ -259,14 +262,11 @@ jobs:
         env:
           SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
           DISTRIBUTIONS: ${{ matrix.distributions }}
-          GROUP: ${{ matrix.group }}
           CASES: ${{ matrix.cases }}
           SEAWALL_CHECK_ALL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: |
-          # The legs aarch64 and domain have none of them, the undivided legs no group, and a leg that runs every case of
-          # its group no cases. The script refuses an empty one.
+          # The legs aarch64 and domain have neither, and the undivided legs no cases. The script refuses an empty one.
           [ -z "$DISTRIBUTIONS" ] || export SEAWALL_INTEGRATION_DISTRIBUTIONS="$DISTRIBUTIONS"
-          [ -z "$GROUP" ] || export SEAWALL_INTEGRATION_GROUP="$GROUP"
           [ -z "$CASES" ] || export SEAWALL_INTEGRATION_CASES="$CASES"
           export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
           log="${RUNNER_TEMP}/check-integration.log"

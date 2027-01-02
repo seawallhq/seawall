@@ -23,7 +23,7 @@
 #   tree    the tree of HEAD
 #   whole   yes when every case runs, in all legs
 #   legs    a JSON list for the matrix
-# A chosen leg without an entry for the matrix is an error. When no leg runs, the list legs still has every leg that
+# Legs that do not run every case of the parts once on each distribution are an error. When no leg runs, the list legs still has every leg that
 # parts needs, or all of them, because the matrix is read also when the job is skipped.
 #
 # On a pull request, the plan asks these questions in order:
@@ -40,14 +40,16 @@
 # In the merge queue, every case runs, whatever the change is. Only the pass of a whole run of the pull request on
 # exactly the same tree counts instead, with the reason "whole run <run id> on <tree>".
 #
-# For pull_request and merge_group, the cases of the machine range run in two groups, each on a runner of its own:
-# newest-checks, newest-restarts, older-checks and older-restarts. Every other event gets newest and older, which run
-# every case in one order on the same machines.
+# For pull_request and merge_group, the cases of the machine range are divided over the legs of the table range_legs
+# below, each on a runner of its own, once for each pair of distributions: newest-<name> and older-<name>. A leg gets
+# those of its cases that the parts need, and a leg without one does not run. Every other event gets newest and older,
+# which run every case in one order on the same machines.
 #
 # --result says whether the job integration passes, which is the required check. NEEDS is the JSON of the needs
 # context, with the jobs plan, range and passed, and EVENT_NAME the event. It passes when the parts that ran and the
 # parts that were left out are together all parts and all cases of range_parts, once each, each part that was left out
-# has a reason, the list of legs is the one that these parts need, and every leg passed. It also passes when the legs
+# has a reason, the list of legs is the one that these parts need, the legs of each distribution have every case of
+# these parts once, and every leg passed. It also passes when the legs
 # were skipped for one of the reasons above, in the event that the reason belongs to. Everything else fails: a failed,
 # cancelled or abandoned job, a skip without a reason, a leg or a case that is missing, and a missing value. The last
 # line is "check-integration.sh: PASS result" or "check-integration.sh: FAIL result".
@@ -73,13 +75,15 @@
 # --distribution. Unset, the machine range has every machine. A value with a character outside a-z, 0-9, dot,
 # comma and hyphen, or an empty one, is "FAIL setup". An entry that no machine has fails the step up.
 #
-# SEAWALL_INTEGRATION_GROUP names the cases of the machine range: checks or restarts, the groups of
-# seawall-range-test --group. Unset, every case runs. Any other value, also an empty one, is "FAIL setup". The group
-# restarts starts the planted machines only (range/up.sh --planted), writes no record and runs no conform.
-#
-# SEAWALL_INTEGRATION_CASES names the cases of the group checks that run, as a comma-separated list. The script passes
-# it as --cases to seawall-range-test. Unset, every case of the group runs. A value of another form, or one without the
-# group checks, is "FAIL setup". Without the case verify-chain, the run writes no record and runs no conform.
+# SEAWALL_INTEGRATION_CASES names the cases of the machine range that run, as a comma-separated list. The script passes
+# it as --cases to seawall-range-test. Unset, every case runs. A value of another form, or a name that is not in the
+# table range_parts, is "FAIL setup". In a workflow run of a pull request or of the merge queue (GITHUB_EVENT_NAME, which
+# the runner sets), the plan gives each leg of the machine range its distributions and its cases, so there a machine
+# range without one of the two lists is "FAIL setup" too. The list of the cases decides three more things:
+#   *  Without the case verify-chain, the run writes no record and runs no conform.
+#   *  Without the case build, the run builds no program of Seawall. With it, it builds those that the cases use.
+#   *  When every case of the list is in a leg of the table range_legs with the word planted, only the planted machines
+#      start (range/up.sh --planted).
 #
 # Step 2 first runs the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64:
 # cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl, from the
@@ -92,12 +96,20 @@
 # line, or "domain" without that line, and no virtual machine starts.
 #
 # Then step 2 runs the machine range. It builds the helper and gives it to range/up.sh (SEAWALL_RANGE_HELPER), so
-# that nothing writes helper/SHA256SUMS while the gateway build reads it. While range/up.sh starts the machines, the
-# release builds run in the background, with the lowest priority and in a process group of their own: the range
-# test, the programs of its case build (seawall-range-test --build) and seawall-record-trace. The group restarts needs
-# only the range test. They write to <dir>/build.<token>/ and <dir>/build.<token>.log, where the token is that of
-# this run, and the log is printed when they have ended. A failed build ends the run before the range test, once
-# range/up.sh has ended. After a failed start or a signal, the trap stops the builds. It removes both at the end.
+# that nothing writes helper/SHA256SUMS while the gateway build reads it. Two jobs run in the background, each in a
+# process group of its own. The first is range/up.sh --fetch, which downloads the images and starts next to the build of
+# the helper. The second is the release builds, with the lowest priority: the range test, the programs of its case build
+# (seawall-range-test --build) and seawall-record-trace. They start when the helper is there and do not wait for the
+# download. range/up.sh does, and then starts the machines next to the builds. A failed download is no failure yet:
+# range/up.sh tries again. The package lists are left to range/up.sh, so that their time limit counts once.
+#
+# The builds write to <dir>/build.<token>/ and <dir>/build.<token>.log, and the download to
+# <dir>/build.<token>.fetch.log, where the token is that of this run. A log is printed when its job has ended. A failed
+# build ends the run before the range test, once range/up.sh has ended. After a failed start or a signal, the trap stops
+# the jobs. It removes the folder and the logs at the end.
+#
+# The script starts the built range test itself and not with cargo run. cargo run gives its CARGO_PKG_ variables to the
+# program, and the builds that the program starts then compile ring again, as does the next build of the range test.
 #
 # After range/up.sh and the builds come one call of seawall-range-test (crates/range-test,
 # step label range-test), which runs every range case on <dir>/run with --export <dir>/fixes-record
@@ -135,38 +147,70 @@ set -uo pipefail
 # crates/xtask/src/range_plan.rs. Tests there and in crates/range-test/src/main.rs compare both sides with this table.
 # The cases of each part: begin
 range_parts='build build
-gateway full-check clean-target host-key helper-checksum helper-fails detect default-expected one-call time check fix-closes reverse decline health-fails signed-plans verify-chain
+gateway full-check clean-target host-key helper-checksum helper-fails default-expected fix-closes reverse decline health-fails signed-plans verify-chain
 setup setup
 feed-service feed-service
 helper guard-reverse state-kinds way-in check-service refused-forced hardware-keys-only
-restarts firewall-persist firewall-reload by-hand way-in-cut way-in-old
+restarts firewall-persist firewall-reads firewall-reload-idle firewall-reload-busy firewall-load-tables by-hand way-in-cut way-in-old
 aarch64
 domain'
 # The cases of each part: end
 
-# For jq: the table, and the legs that parts need. Each leg has the list of its cases, which is empty when every case
-# of its group runs.
+# The legs of the machine range, one on each line: the name, the machines that it starts (every or planted), then its
+# cases, in the order of the range test. Each case is in one leg. Only build is in each leg whose cases use a program of
+# Seawall, because a leg builds its own programs. To move a case, move its name. These rules hold for a leg, and tests
+# in crates/range-test/src/main.rs check them:
+#   *  verify-chain checks the records of every case with a gateway, and conform reads the calls of signed-plans. So all
+#      of them are in one leg.
+#   *  A case is in the leg of each case that it needs, and fix-closes in that of reverse.
+#   *  A leg with the word planted has only cases that use no other machine.
+# Keep the times of the legs about equal, because the slowest one sets the time of the run.
+# The cases of each leg: begin
+range_legs='gateway every build full-check clean-target host-key helper-checksum helper-fails default-expected fix-closes reverse decline health-fails signed-plans verify-chain
+services every build guard-reverse way-in check-service refused-forced hardware-keys-only setup feed-service
+restarts planted firewall-persist firewall-reload-idle state-kinds by-hand way-in-cut way-in-old
+reload planted firewall-reads firewall-reload-busy firewall-load-tables'
+# The cases of each leg: end
+
+# For jq: the two tables, and the legs that parts need, each as its entry in the matrix. The cases of a leg are a
+# comma-separated list, which is empty for a leg that takes no list.
 # shellcheck disable=SC2016 # The variables are those of jq.
 range_jq='
   ($table | split("\n") | map(split(" ") | {part: .[0], cases: .[1:]})) as $all
+  | ($rows | split("\n") | map(split(" ") | {name: .[0], cases: .[2:]})) as $leg_rows
+  | [{pair: "newest", distributions: "debian-13,ubuntu-24.04", suffix: ""},
+     {pair: "older", distributions: "debian-12,ubuntu-22.04", suffix: "-older"}] as $pairs
   | def names: $all | map(.part);
     def cases_of($parts): [$all[] | select(.part | IN($parts[])) | .cases[]];
-    def in_checks: IN("build", "gateway", "setup", "feed-service", "helper");
-    def divided_legs($parts):
-      ($parts | map(select(in_checks))) as $checks
-      | (if ($checks | length) == (names | map(select(in_checks)) | length) then ""
-         else cases_of($checks) | join(",") end) as $cases
-      | (if $checks == [] then [] else ["newest-checks", "older-checks"] | map({leg: ., cases: $cases}) end)
-        + (if $parts | any(. == "restarts") then ["newest-restarts", "older-restarts"] | map({leg: ., cases: ""}) else [] end)
-        + ($parts | map(select(IN("aarch64", "domain")) | {leg: ., cases: ""}));
-    def undivided_legs: ["newest", "older", "aarch64", "domain"] | map({leg: ., cases: ""});
+    # The rows that parts need, with the cases that run. A row that has only the case build left runs nothing of its
+    # own, so it is left out. When build is the only case, the first row that has it runs it.
+    def rows_of($parts): cases_of($parts) as $picked
+      | ($leg_rows | map(.cases |= map(select(IN($picked[])))) | map(select(.cases != []))) as $some
+      | ($some | map(select(.cases != ["build"]))) as $own
+      | if any($own[]; .cases | any(. == "build")) then $own
+        else ($some | map(select(.cases == ["build"])) | .[:1]) + $own end;
+    def other_legs($parts): $parts | map(select(IN("aarch64", "domain"))
+      | {leg: ., part: ., distributions: "", cases: "", suffix: "-\(.)", minutes: 60});
+    # The first row writes the records, and their artifacts have the names without the leg.
+    def divided_legs($parts): [$pairs[] as $pair | rows_of($parts)[]
+        | {leg: "\($pair.pair)-\(.name)", part: "machines", distributions: $pair.distributions, cases: (.cases | join(",")),
+           suffix: (if .cases | any(. == "verify-chain") then $pair.suffix else "-\($pair.pair)-\(.name)" end), minutes: 60}]
+      + other_legs($parts);
+    # The undivided legs run every case one after the other, so they get more minutes.
+    def undivided_legs: [$pairs[] | {leg: .pair, part: "machines", distributions, cases: "", suffix, minutes: 90}]
+      + other_legs(names);
+    # Whether the legs run every case of the parts on each distribution, and each one once. build can be in several.
+    def whole($legs; $parts): (cases_of($parts) | unique) as $want
+      | all($pairs[]; .distributions as $on
+        | [$legs[] | select(.distributions == $on) | .cases | if . == "" then cases_of(names)[] else split(",")[] end]
+        | unique == $want and (map(select(. != "build")) | length) == ($want - ["build"] | length));
   '
 
 # ---------------------------------------------------------------------------------------
 # --result: the required check, from the results of the jobs before it.
 
 if [ "${1:-}" = --result ]; then
-  verdict=$(jq -r --arg event "${EVENT_NAME:-}" --arg table "$range_parts" "$range_jq"'
+  verdict=$(jq -r --arg event "${EVENT_NAME:-}" --arg table "$range_parts" --arg rows "$range_legs" "$range_jq"'
     def text($value): $value // "" | tostring;
     # list($value): the JSON list in an output, or null.
     def list($value): text($value) | try (fromjson | if type == "array" then . else null end) catch null;
@@ -185,15 +229,14 @@ if [ "${1:-}" = --result ]; then
           and .cases == cases_of([$one.part]))) as $complete
     | (text($out.domain) == (if $parts | any(. == "domain") then "yes" else "no" end)) as $domain_fits
     | (if $event == "" then null elif $divided then divided_legs($parts) else undivided_legs end) as $want
-    | ($want != null and $legs != null
-        and ($legs | map({leg, cases}) | sort) == ($want | sort)) as $legs_fit
+    | ($want != null and $legs != null and ($legs | sort) == ($want | sort) and whole($legs; $parts)) as $legs_fit
     | (if $plan != "success" then "the job plan did not pass"
        elif $passed != "success" then "the job passed did not pass"
        elif $run == "yes" then
          if $range != "success" then "a leg did not pass"
          elif $complete | not then "a part or a case is in neither list, in both, or without a reason"
          elif $domain_fits | not then "the plan does not say whether the leg domain runs"
-         elif $legs_fit | not then "the legs are not those of the plan: \($want | tojson)"
+         elif $legs_fit | not then "the legs are not those of the plan, or they do not run every case once: \($want | tojson)"
          elif $event != "pull_request" and $picked != "every" then "only a pull request leaves a part out"
          elif $whole != (if $picked == "every" then "yes" else "no" end) then "the plan is wrong about a whole run"
          else null end
@@ -462,7 +505,7 @@ range_plan() (
 # fails when the plan does not have each part once, or has another line.
 left_parts() {
   # shellcheck disable=SC2016 # The variables are those of jq.
-  jq -nc --arg table "$range_parts" --arg plan "$1" "$range_jq"'
+  jq -nc --arg table "$range_parts" --arg rows "$range_legs" --arg plan "$1" "$range_jq"'
     ($plan | rtrimstr("range plan complete") | split("\n") | map(select(. != "")
       | if test("^(run|leave) [a-z0-9-]+: .") then capture("^(?<verdict>run|leave) (?<part>[a-z0-9-]+): (?<reason>.+)$")
         else error("another line") end)) as $lines
@@ -517,33 +560,20 @@ if [ "$planning" = 1 ]; then
       reason="every leg, for the event ${EVENT_NAME:-}"
       ;;
   esac
-  # The undivided legs run every case one after the other, so they get more minutes. A run without a part prints every
-  # leg, because the matrix must have an entry also when the job is skipped.
+  # A run without a part prints every leg, because the matrix must have an entry also when the job is skipped.
   # shellcheck disable=SC2016 # The variables are those of jq.
-  chosen=$(jq -nc --arg table "$range_parts" --argjson left "$left" --argjson divided "$divided" "$range_jq"'
-    {part: "machines", distributions: "debian-13,ubuntu-24.04", minutes: 60} as $newest
-    | {part: "machines", distributions: "debian-12,ubuntu-22.04", minutes: 60} as $older
-    | {distributions: "", group: "", minutes: 60} as $no_machine
-    | [
-      $newest + {leg: "newest-checks", group: "checks", suffix: ""},
-      $newest + {leg: "newest-restarts", group: "restarts", suffix: "-newest-restarts"},
-      $older + {leg: "older-checks", group: "checks", suffix: "-older"},
-      $older + {leg: "older-restarts", group: "restarts", suffix: "-older-restarts"},
-      $newest + {leg: "newest", group: "", suffix: "", minutes: 90},
-      $older + {leg: "older", group: "", suffix: "-older", minutes: 90},
-      $no_machine + {leg: "aarch64", part: "aarch64", suffix: "-aarch64"},
-      $no_machine + {leg: "domain", part: "domain", suffix: "-domain"}
-    ] as $entries
-    | (names - ($left | map(.part))) as $parts
-    | (if $divided | not then undivided_legs elif $parts == [] then divided_legs(names) else divided_legs($parts) end) as $legs
-    | {
+  chosen=$(jq -nc --arg table "$range_parts" --arg rows "$range_legs" --argjson left "$left" --argjson divided "$divided" \
+    "$range_jq"'
+    (names - ($left | map(.part))) as $parts
+    | (if $parts == [] then names else $parts end) as $shown
+    | (if $divided then divided_legs($shown) else undivided_legs end) as $legs
+    | if whole($legs; $shown) then {
         parts: (if $left == [] then "every" else $parts | join(",") end),
         cases: (cases_of($parts) | join(",")),
         domain: (if $parts | any(. == "domain") then "yes" else "no" end),
         names: ($legs | map(.leg)),
-        legs: [$entries[] | . as $entry | $legs[] | select(.leg == $entry.leg) | $entry + {cases}]
-      }
-    | if (.legs | length) == (.names | length) then . else error("a leg has no entry for the matrix") end') || exit 1
+        legs: $legs
+      } else error("the legs do not run every case once on each distribution") end') || exit 1
   parts=$(jq -r .parts <<<"$chosen") && cases=$(jq -r .cases <<<"$chosen") && domain=$(jq -r .domain <<<"$chosen") &&
     legs=$(jq -c .legs <<<"$chosen") || exit 1
   if [ "$carries" = 1 ]; then
@@ -609,6 +639,17 @@ elif ! read_parts "$part"; then
   exit 1
 fi
 
+# A leg that lost a list on its way from the plan would run every case, or every distribution, beside the other legs.
+case "$machines_part:${GITHUB_EVENT_NAME:-}" in
+  1:pull_request | 1:merge_group)
+    if [ -z "${SEAWALL_INTEGRATION_DISTRIBUTIONS+set}" ] || [ -z "${SEAWALL_INTEGRATION_CASES+set}" ]; then
+      echo "check-integration.sh: a leg of the machine range got no SEAWALL_INTEGRATION_DISTRIBUTIONS or no SEAWALL_INTEGRATION_CASES, and the event is $GITHUB_EVENT_NAME" >&2
+      echo "check-integration.sh: FAIL setup"
+      exit 1
+    fi
+    ;;
+esac
+
 # The arguments that name the distributions, for range/up.sh and seawall-range-test.
 only=()
 if [ -n "${SEAWALL_INTEGRATION_DISTRIBUTIONS+set}" ]; then
@@ -620,34 +661,30 @@ if [ -n "${SEAWALL_INTEGRATION_DISTRIBUTIONS+set}" ]; then
   only=(--distribution "$SEAWALL_INTEGRATION_DISTRIBUTIONS")
 fi
 
-# The arguments that name the group, for seawall-range-test, and with it the machines, for range/up.sh.
-group=()
-planted=()
-if [ -n "${SEAWALL_INTEGRATION_GROUP+set}" ]; then
-  case "$SEAWALL_INTEGRATION_GROUP" in
-    checks) ;;
-    restarts) planted=(--planted) ;;
-    *)
-      echo "check-integration.sh: SEAWALL_INTEGRATION_GROUP is not checks or restarts: $SEAWALL_INTEGRATION_GROUP" >&2
-      echo "check-integration.sh: FAIL setup"
-      exit 1
-      ;;
-  esac
-  group=(--group "$SEAWALL_INTEGRATION_GROUP")
-fi
-
-# The arguments that name the cases, for seawall-range-test, and whether the run writes the records that the step
-# conform reads. The case verify-chain exports them.
+# The cases of the run: the arguments that name them for seawall-range-test and, for range/up.sh, the machines that they
+# need. programs is 1 when the run has the case build, and records when it writes the records that the step conform
+# reads, which the case verify-chain exports.
 cases=()
+planted=()
+programs=1
 records=1
-[ "${#planted[@]}" = 0 ] || records=0
 if [ -n "${SEAWALL_INTEGRATION_CASES+set}" ]; then
-  if ! [[ $SEAWALL_INTEGRATION_CASES =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || [ "${SEAWALL_INTEGRATION_GROUP:-}" != checks ]; then
-    echo "check-integration.sh: SEAWALL_INTEGRATION_CASES is not a list of cases of the group checks: $SEAWALL_INTEGRATION_CASES" >&2
+  known=" $(cut -d ' ' -f 2- -s <<<"$range_parts" | tr '\n' ' ') "
+  planted_cases=" $(sed -n 's/^[^ ]* planted //p' <<<"$range_legs" | tr '\n' ' ') "
+  bad=0
+  planted=(--planted)
+  [[ $SEAWALL_INTEGRATION_CASES =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || bad=1
+  for name in ${SEAWALL_INTEGRATION_CASES//,/ }; do
+    [[ $known == *" $name "* ]] || bad=1
+    [[ $planted_cases == *" $name "* ]] || planted=()
+  done
+  if [ "$bad" = 1 ]; then
+    echo "check-integration.sh: SEAWALL_INTEGRATION_CASES is not a list of cases of the machine range: $SEAWALL_INTEGRATION_CASES" >&2
     echo "check-integration.sh: FAIL setup"
     exit 1
   fi
   cases=(--cases "$SEAWALL_INTEGRATION_CASES")
+  [[ ,$SEAWALL_INTEGRATION_CASES, == *,build,* ]] || programs=0
   [[ ,$SEAWALL_INTEGRATION_CASES, == *,verify-chain,* ]] || records=0
 fi
 
@@ -682,6 +719,10 @@ if [ "${#owner}" != 32 ]; then
 fi
 export SEAWALL_DOMAIN_OWNER=$owner SEAWALL_RANGE_OWNER=$owner
 
+# One build folder for every cargo below. This variable wins over CARGO_BUILD_TARGET_DIR and over build.target-dir of a
+# cargo configuration, so the range test that the script starts is the one that it built.
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
+
 if [ "$aarch64_part" = 1 ]; then
   # The aarch64 tests of the helper. No range runs yet, so a failure needs no range/down.sh.
   cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl || {
@@ -695,54 +736,89 @@ failed=""
 domain_began=0
 up_called=0
 
-# The builds in the background. builds_state is none, running or ended. The number of their process group is $!,
-# because this script starts no other job.
+# The two jobs in the background: the download of the images, and the builds. The number of the process group of the
+# last one is $!, and fetch_job is that of the download until it has ended. job_state is none before the first job,
+# running, and ended after both.
 build_dir=$dir/build.$owner
 build_log=$build_dir.log
-builds_state=none
+fetch_log=$build_dir.fetch.log
+fetch_job=""
+job_state=none
+# The range test that builds makes. The script starts it without cargo, as the head of this file says.
+range_test=$CARGO_TARGET_DIR/release/seawall-range-test
 
-# builds: the release builds of the machine range, for the group of this run.
+# in_background <log> <command> [<argument>...]: starts a job.
+in_background() {
+  local log=$1
+  shift
+  job_state=running
+  # Under set -m, the job gets a process group of its own, so that the trap can end it with its children.
+  set -m
+  "$@" >"$log" 2>&1 </dev/null &
+  set +m
+}
+
+# fetch_ended and builds_ended: each waits for its job, prints the output and returns the exit code. A signal ends the
+# wait, and its trap then ends the script.
+fetch_ended() {
+  local rc=0
+  wait "$fetch_job" || rc=$?
+  fetch_job=""
+  print_log "$fetch_log"
+  return "$rc"
+}
+builds_ended() {
+  local rc=0
+  wait "$!" || rc=$?
+  job_state=ended
+  print_log "$build_log"
+  return "$rc"
+}
+
+# builds: the release builds of the machine range, for the cases of this run.
+# shellcheck disable=SC2329 # in_background calls it
 builds() {
-  if [ "${#planted[@]}" != 0 ]; then
-    nice -n 19 cargo build --locked --release -p range-test
-    return
-  fi
-  nice -n 19 cargo run --locked --release -p range-test -- --build "$build_dir" || return 1
+  nice -n 19 cargo build --locked --release -p range-test || return 1
+  [ "$programs" = 0 ] || nice -n 19 "$range_test" --build "$build_dir" ${cases[@]+"${cases[@]}"} || return 1
   [ "$records" = 0 ] || nice -n 19 cargo build --locked --release -p record-trace
 }
 
-# signal_builds <signal>: sends it to the process group of the builds. Signal 0 only asks whether it is there.
+# signal_jobs <signal>: sends it to the process group of each job, and fails when there is none. Signal 0 only asks.
 # shellcheck disable=SC2329 # the EXIT trap calls it
-signal_builds() {
-  local job
+signal_jobs() {
+  local last job rc=1
   # bash 3.2 takes an unset $! for an error, also with a default. A signal can come before the start of the job.
   set +u
-  job=$!
+  last=$!
   set -u
-  [ -n "$job" ] && kill "-$1" -- "-$job" 2>/dev/null
+  for job in "$fetch_job" "$last"; do
+    [ -z "$job" ] || ! kill "-$1" -- "-$job" 2>/dev/null || rc=0
+  done
+  return "$rc"
 }
 
-# builds_gone: waits at most 5 seconds for the end of the process group.
+# jobs_gone: waits at most 5 seconds for the end of the process groups.
 # shellcheck disable=SC2329 # the EXIT trap calls it
-builds_gone() {
+jobs_gone() {
   local tries=50
-  while signal_builds 0; do
+  while signal_jobs 0; do
     [ "$tries" -gt 0 ] || return 1
     tries=$((tries - 1))
     sleep 0.1
   done
 }
 
-print_build_log() {
-  [ ! -f "$build_log" ] || { echo "==> the output of the builds"; cat "$build_log"; }
+# print_log <log>
+print_log() {
+  [ ! -f "$1" ] || { echo "==> the output of a job in the background, ${1##*/}"; cat "$1"; }
 }
 
 # shellcheck disable=SC2329 # the EXIT trap calls it
 finish() {
   local down_ok=1 f logs
   trap - EXIT HUP INT TERM
-  # Before the scripts below, so that the builds do not slow them.
-  [ "$builds_state" != running ] || signal_builds TERM
+  # Before the scripts below, so that the jobs do not slow them.
+  [ "$job_state" != running ] || signal_jobs TERM
   # The range test stops its own range. This is for one that a kill of the range test left. A range of
   # someone else has another token or none.
   if grep -qxF "SEAWALL_DOMAIN_OWNER=$owner" "$dir/domain/run/compose.env" 2>/dev/null; then
@@ -752,12 +828,13 @@ finish() {
   if grep -qxF "$owner" "$dir/run/owner" 2>/dev/null; then
     "$root/range/down.sh" || { down_ok=0; failed=${failed:-down}; }
   fi
-  if [ "$builds_state" = running ]; then
-    builds_gone || { signal_builds KILL; builds_gone; } ||
-      echo "check-integration.sh: a build still runs after KILL" >&2
-    print_build_log
+  if [ "$job_state" = running ]; then
+    jobs_gone || { signal_jobs KILL; jobs_gone; } ||
+      echo "check-integration.sh: a job in the background still runs after KILL" >&2
+    [ -z "$fetch_job" ] || print_log "$fetch_log"
+    print_log "$build_log"
   fi
-  rm -rf "$build_dir" "$build_log"
+  rm -rf "$build_dir" "$build_log" "$fetch_log"
   if [ -n "$failed" ]; then
     if [ "$down_ok" = 1 ]; then
       logs=$dir/logs
@@ -812,6 +889,10 @@ if [ "$domain_part" = 1 ]; then
 fi
 [ "$machines_part" = 1 ] || exit 0
 
+mkdir -p "$dir" || { failed=setup; exit 1; }
+# At the normal priority, as the download of range/up.sh itself has.
+in_background "$fetch_log" "$root/range/up.sh" --fetch ${only[@]+"${only[@]}"} ${planted[@]+"${planted[@]}"}
+fetch_job=$!
 # In the foreground, because it writes helper/SHA256SUMS, which the gateway build reads.
 cargo run --locked -p xtask -- helper-build || { failed=build; exit 1; }
 export SEAWALL_RANGE_HELPER=$root/target/helper/seawall-helper-x86_64
@@ -821,30 +902,21 @@ free "$dir/run" range/down.sh || { failed=setup; exit 1; }
 # starts a machine. The same holds for the record of the fix cases and the calls of the case
 # signed-plans of an earlier run.
 rm -rf "$dir/logs" "$dir/fixes-record" "$dir/signed-plans-record"
-mkdir -p "$dir" || { failed=setup; exit 1; }
-# Under set -m, the job gets a process group of its own, so that the trap can end it with its children.
-builds_state=running
-set -m
-builds >"$build_log" 2>&1 </dev/null &
-set +m
+in_background "$build_log" builds
+# After the start of the builds, so that a slow download does not hold them.
+fetch_ended || echo "check-integration.sh: the download failed, range/up.sh tries again" >&2
 up_called=1
 # The + form: bash before 4.4 takes an empty array for an unset variable.
 "$root/range/up.sh" ${only[@]+"${only[@]}"} ${planted[@]+"${planted[@]}"} || { failed=up; exit 1; }
-# A signal ends the wait, and its trap then ends the script.
-builds_rc=0
-wait "$!" || builds_rc=$?
-builds_state=ended
-print_build_log
-[ "$builds_rc" = 0 ] || { failed=build; exit 1; }
+builds_ended || { failed=build; exit 1; }
 
 # The range cases, in the order of crates/range-test/README.md. The export folder must not exist.
 range_args=(--run "$dir/run")
-[ "${#group[@]}" = 0 ] || range_args+=("${group[@]}")
 [ "${#cases[@]}" = 0 ] || range_args+=("${cases[@]}")
 [ "$records" = 0 ] || range_args+=(--export "$dir/fixes-record" --out "$dir/signed-plans-record")
-[ "${#planted[@]}" != 0 ] || range_args+=(--built "$build_dir")
+[ "$programs" = 0 ] || range_args+=(--built "$build_dir")
 [ "${#only[@]}" = 0 ] || range_args+=("${only[@]}")
-cargo run --locked --release -p range-test -- "${range_args[@]}" || { failed=range-test; exit 1; }
+"$range_test" "${range_args[@]}" || { failed=range-test; exit 1; }
 # Without the cases that write them, there is no record to check.
 [ "$records" = 1 ] || exit 0
 
@@ -861,7 +933,7 @@ cargo run --locked --release -p range-test -- "${range_args[@]}" || { failed=ran
 # scripts/tests/test_check_integration.sh tests this step with a stub everystate.
 conform_hidden_record=3
 conform_hidden_fixflow=12
-conform_hidden_signedplans=1
+conform_hidden_signedplans=0
 conform() {
   local traces=$dir/traces trace plans=0 signed
   rm -rf "$traces"

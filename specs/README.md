@@ -126,7 +126,7 @@ A record holds only the lines that the gateway writes. Record.tla sends requests
 
 *   Record: every plan conforms from 1 unlogged step. The check uses 3, for a stop and a resume around a send.
 *   FixFlow: every plan conforms from 9 unlogged steps. A plan with a guard delay needs 9 between its apply intent and its `applied` outcome. They are 5 steps of `apply` on the target, the ok response, the `confirm` request and 2 steps of `confirm`. The check uses 12.
-*   SignedPlans: the trace holds every step of the model, so it conforms from 0 unlogged steps. The check uses 1. The measurement ran on the fixture of [crates/record-trace](../crates/record-trace/README.md), with the state of "The signed-plans trace" below on each line. With 2, more than 100,000 states of the spec match the first lines, and everystate stops without a verdict.
+*   SignedPlans: the trace holds every step of the model, so it conforms from 0 unlogged steps. The check uses 0, the strictest bound: a trace that lacks a step that a later line needs does not conform. The measurement ran on the fixture of [crates/record-trace](../crates/record-trace/README.md), with the state of "The signed-plans trace" below on each line. With 1, a check takes about 25 seconds in place of 0.1, and a missing step can pass. With 2, more than 100,000 states of the spec match the first lines, and everystate stops without a verdict.
 
 With a large bound, the search can run a whole flow of the gateway as unlogged steps. It then accepts a record whose lines are out of order. So each FixFlow observation also gives `lines`, the count of the plan's record lines so far. Each gateway action of FixFlow that writes a line raises `lines`, so no unlogged step can stand in for a line. The model checker leaves `lines` out of the state it compares (`VIEW View` in the configs), because no action depends on it.
 
@@ -161,7 +161,7 @@ The `signed-plans` range case sends its plans to the helper directly, so the gat
 `seawall-record-trace --signed-plans` converts the file into one trace, `signed-plans.signedplans.jsonl`. `scripts/check-integration.sh` then runs:
 
 ```sh
-everystate conform -config specs/SignedPlans.conform.cfg -hidden 1 -trace signed-plans.signedplans.jsonl specs/SignedPlans.tla
+everystate conform -config specs/SignedPlans.conform.cfg -hidden 0 -trace signed-plans.signedplans.jsonl specs/SignedPlans.tla
 ```
 
 [SignedPlans.conform.cfg](SignedPlans.conform.cfg) has seven blocks, the enrolled key `k1`, the rogue key `k3`, one helper process with the signed recipe, and a clock up to 6. Every guard is `TRUE`, and the config checks `OnlyValidPlansApply`.
