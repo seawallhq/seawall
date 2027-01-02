@@ -1,11 +1,14 @@
 //! The SSH reader and the firewall reader: the services `read-ssh` and `read-firewall`. Each [`Call`] is
 //! one fixed run of one program. A reader has a right that the check service lacks,
 //! so it parses nothing: it passes on how the program ended and what it printed, and the check service
-//! reads that with [`unpack`].
+//! reads that with [`unpack`]. Before `sshd -T`, it asks [`crate::sshd_sight`] whether `sshd` would skip a
+//! file.
 
 use protocol::tables::Program;
 
+use crate::mounts::Mounts;
 use crate::run::{self, Output, RunError};
+use crate::sshd_sight;
 use crate::way_in::{Call, Service};
 
 impl Call {
@@ -39,7 +42,14 @@ pub fn answer(call: Call) -> Result<Vec<u8>, String> {
     // Both families have the two programs by the same path, so the reader needs no look at the system.
     let ran = match call {
         Call::Effective => {
-            run::run(Program::Sshd, call.arguments(), None).map(|output| (output, Vec::new()))
+            let keys = sshd_sight::every_file_of_the_reader(&Mounts::of_this_process()?)?;
+            let ran = run::run(Program::Sshd, call.arguments(), None);
+            if ran.as_ref().is_ok_and(|output| !output.success())
+                && let Some(why) = sshd_sight::hidden_host_keys(&keys)
+            {
+                return Err(why);
+            }
+            ran.map(|output| (output, Vec::new()))
         }
         Call::Text | Call::Json => run::run_with_stderr(Program::Nft, call.arguments(), None),
     };

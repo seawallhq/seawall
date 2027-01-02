@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 use protocol::debver::{compare_debian_versions, valid_debian_version};
-use protocol::facts::{Compares, FieldForm, ValueForm};
+use protocol::facts::{Compares, FieldForm, HOME_NOT_MOUNTED, ValueForm};
 use protocol::parse::sudoers::{is_tag, valid_setting_value};
 use protocol::tables::{PAM_ARGUMENTS, PamArgument};
 
@@ -30,6 +30,8 @@ pub enum Unexpected {
     /// `support_ended` on a day before the one on which the table was read, or on a text that is
     /// not a day: the clock of the tool's machine is wrong.
     Clock,
+    /// `mode_exceeds` on a folder that the target has not mounted, so nobody knows its mode.
+    CannotTell,
 }
 
 impl Unexpected {
@@ -39,6 +41,7 @@ impl Unexpected {
             Self::Value => "unexpected_value",
             Self::Release => "release_unknown",
             Self::Clock => "clock_too_early",
+            Self::CannotTell => "cannot_tell",
         }
     }
 }
@@ -581,6 +584,7 @@ impl Comparison {
             Self::NotIn(values) => !values.iter().any(|v| v == value),
             Self::IntBelow(bound) => whole_number(value)? < i128::from(*bound),
             Self::IntAbove(bound) => whole_number(value)? > i128::from(*bound),
+            Self::ModeExceeds(_) if value == HOME_NOT_MOUNTED => return Err(Unexpected::CannotTell),
             Self::ModeExceeds(given) => mode(value).ok_or(Unexpected::Value)? & !given != 0,
             Self::OwnerNot(given) => value != given,
             Self::GroupNotIn(values) => !values.iter().any(|v| v == value),

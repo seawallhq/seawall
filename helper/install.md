@@ -227,7 +227,7 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
 
     Step 4 makes the folders of the SSH fix and of the firewall fix, and gives the second ones to `seawall-fix-firewall`. It also installs the sockets and the services. If `dbus` is not installed, install it with `apt-get install dbus`.
 
-    Between step 6 and the end of this step, each check, each SSH fix and each firewall fix fails. The reason is `sandbox_missing` when the new helper still has the old unit. When only the sockets of the two new readers are missing, the reason is `cannot reach` with the name of the socket.
+    Between step 6 and the end of this step, each check, each SSH fix and each firewall fix fails. The reason is `sandbox_missing` when the new helper still has the old unit. An undo stops for the same reason, and then the fix stays. When only the sockets of the two new readers are missing, the reason is `cannot reach` with the name of the socket.
 
     A start or a reload of `nftables.service` in this time can leave the confirmed tables out, with the reason `has another owner`. After step 4, `systemctl restart seawall-firewall.service` loads them.
 8.  Give the two accounts login folders that root owns:
@@ -701,14 +701,16 @@ The service cannot see every file of the server. These places are out of its sig
 
 `sshd` skips an `Include` file that it does not find, and says nothing. So `apply` follows each `Include` line before it changes anything. It exits 1 in two cases:
 
-*   A line goes to a place that is out of sight, also when no file is there. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
-*   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`. Repair or unmount the folder, or take the line out. Then make a new plan.
+*   A line goes to a place that is out of sight, also when no file is there. A link to `/dev/null` is an empty file for `sshd`, so it stops nothing. For an automount, that includes a `HostKey` or `HostCertificate` line. With no `HostKey` line, it includes the default host keys. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
+*   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`, or with `the configuration of sshd cannot be followed`. Repair or unmount the folder, or take the line out. Then make a new plan.
+
+An `apply` by hand as root does the same for an automount that is not mounted. Every other place is in its sight.
 
 These limits stay:
 
 *   `apply` does not see a mount that somebody makes over a folder of the SSH configuration while the service runs.
 *   `confirm`, `reverse` and the undo do not follow the `Include` lines, so that they can always put the earlier file back.
-*   `sshd` in the service does not find a `HostKey` file that is out of sight. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
+*   `sshd` in the service does not find a `HostKey` file in a folder that the unit replaces, such as `/run`. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
 *   `sshd` can wait for a server on the network. The configuration can name a folder of that server or a host name.
 
     In the service of the fix, `sshd -t` gets at most 25 seconds. The read of the setting with `sshd -T` and the files gets 25 seconds too. The undo waits at most 120 seconds for `sshd -t`. After that, the step counts as failed.
@@ -772,6 +774,10 @@ The undo can also stop this way on a server with the right units:
 *   The folder `firewall` in `/var/lib/seawall-target` and in `/var/lib/seawall-pending`
 *   A `/tmp` and a `/var/tmp` of its own, which systemd removes at the end
 
+A file system that the server mounts while the service runs does not reach it. One that the server unmounts stays in use there until the service ends.
+
+The fix and its undo do not wait for an automount that is not mounted, with one exception. When one of the folders that the unit binds is itself an automount, systemd mounts it first and waits for that. So do not put an automount at `/etc/seawall-target/nftables`, or at the folder `firewall` in `/var/lib/seawall-target` or `/var/lib/seawall-pending`.
+
 It cannot reach systemd, so it asks `seawall-guard-firewall@.service`. That service starts and stops the undo timer of one plan, and reads the state of the timer and of its service. It also reads whether `seawall-firewall.service` is enabled, and which drop-ins `nftables.service` has. It makes the names of the units itself and takes no other call.
 
 The timer of a firewall fix starts `seawall-undo-firewall@<plan id>.service`. This service has the limits of the fix. It has no limit of time, because no timer starts it again.
@@ -800,7 +806,7 @@ These rights stay:
 
 The service sees only the host keys `ssh_host_rsa_key.pub`, `ssh_host_ecdsa_key.pub` and `ssh_host_ed25519_key.pub` in `/etc/ssh`. `ssh-keygen -A` makes these names. The scope file of the tool can pin a host key from another file. The service then refuses each firewall fix with `host_key_mismatch` and changes nothing.
 
-Before it reads a request, the service compares its rights with those of its unit. It also compares the names in `/`, `/proc` and `/run`. The undo does the same before it changes anything. If they differ, the reason is `sandbox_missing: <what>`. Then do step 4 again and look for a drop-in with `systemctl cat seawall-fix-firewall@.service seawall-undo-firewall@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
+Before it reads a request, the service compares its rights with those of its unit. It also compares the names in `/`, `/proc` and `/run`, and checks that no later mount of the server can arrive. The undo does the same before it changes anything. If they differ, the reason is `sandbox_missing: <what>`. Then do step 4 again and look for a drop-in with `systemctl cat seawall-fix-firewall@.service seawall-undo-firewall@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
 ### The services of the reads
 
@@ -861,9 +867,22 @@ A fact exits 1 when the check service cannot read a file and no reader gives it.
 *   For `mount_persisted`, only root can read `/etc/fstab`, a mount unit or one of its drop-ins.
 *   For `unit`, `active_units` and `mount_persisted`, the system bus does not run. `systemctl` reaches systemd through the bus when it does not run as root. The package `dbus` of step 1 has the bus.
 
-The value of `accounts` has one difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.
+The check service and the three readers see the mounts that the server has when the service starts. A mount that comes later does not reach them, and neither does an unmount. A new check starts new services, so it sees the new mounts.
 
-Before it reads a request, the check service and the readers compare their own rights with those of their units. When one differs, the service answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. The file reader and the firewall reader also stop when `/run` holds a file that systemd did not put there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service seawall-read-ssh@.service seawall-read-firewall@.service`. To see a group too many, run `id` with the name of the account, such as `id seawall-files`.
+A fact also exits 1 when a path that it needs is behind an automount that is not mounted. An example is `/boot` with `x-systemd.automount` in `/etc/fstab`. The reason ends with `behind an automount that is not mounted`. The helper does not start the mount, because a server that is gone can hold the look for ever. `seawall-helper inspect` as root gives the same answer. To get the value, open the folder on the server, for example with `ls <folder>`. Then run the check again, before the automount unmounts the folder.
+
+These parts behave in another way:
+
+*   For a home folder, `accounts` does not exit 1. The line of that account has `not-mounted` in place of the mode.
+*   The facts that `sshd -T` gives exit 1 when an `Include`, `HostKey` or `HostCertificate` line goes there. They also exit 1 when the server has such an automount and the helper cannot follow every line. An automount below `/proc` or `/sys` does not count.
+*   `seawall-read-ssh@.service` hides `/boot`, `/etc/ssl/private`, the `.ssh` folder of root and the other places of its `InaccessiblePaths=` lines. So these facts also exit 1 when an `Include` line goes to one of them, with or without an automount. They exit 1 too when the helper cannot follow every line, for example a path in quotes with a blank in it. The reason then says that a line can go to a place that the service hides. As root, `seawall-helper inspect` reads the file there.
+*   A `HostKey` in such a place does not stop these facts while `sshd` can load another host key. When it can load none, `sshd -T` fails and they exit 1. The reason then names the hidden key. A `HostCertificate` there never stops them. For a `HostKey` in the `.ssh` folder of root, `sshd_host_keys` exits 1, because the check service cannot look into that folder.
+*   systemd can start an automount at `/root` or `/run/user` itself, and wait for the mount, before the helper runs. When the mount takes longer than 10 seconds, the call fails with `no answer in 10 seconds`. An automount at `/home` has no such effect.
+*   `modprobe`, `apt-config` and the other programs of `seawall-check-root@.service` can start an automount and wait for it.
+
+The value of `accounts` has one more difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.
+
+Before it reads a request, the check service and the readers compare their own rights with those of their units. When one differs, the service answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. With the unit of an older version, the reason is `a new mount of the server can arrive in <folder>`. The file reader and the firewall reader also stop when `/run` holds a file that systemd did not put there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service seawall-read-ssh@.service seawall-read-firewall@.service`. To see a group too many, run `id` with the name of the account, such as `id seawall-files`.
 
 The limits are:
 
@@ -1003,7 +1022,7 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 
 `sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name of newer OpenSSH releases, on every release. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. On Ubuntu 20.04 and Debian 11, `sshd -T` still prints the old names of the last two. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
 
-`ssh_password_login` and `sshd_match_keywords` exit 1 when the helper cannot read a folder that an `Include` pattern goes through.
+`ssh_password_login` and `sshd_match_keywords` exit 1 when the helper cannot read a folder that an `Include` pattern goes through. They also exit 1 for a pattern that `sshd` can read in another way than the helper. Examples are a backslash, a set such as `[^a]` and the class `[[:alnum:]]`. A path in single quotes has the same result.
 
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. An input chain of the type `nat` does not count either. The kernel does not send every new connection through it. The value says which source addresses the rules let in to the port:
 
@@ -1236,7 +1255,7 @@ Each line of `accounts` has these fields:
 | 6 to 10 | The minimum age, the maximum age, the warning, the inactive days and the expiry date of `/etc/shadow`. `-1` for an empty field |
 | 11 | `yes` when the date of the last password change is after today, else `no` |
 | 12 | `yes` when `/etc/group` has the GID, else `no` |
-| 13 | The mode of the home folder in four octal digits, `absent`, `closed` when it is in a folder that the check service cannot open, or `unreadable` when the helper cannot read it for another reason |
+| 13 | The mode of the home folder in four octal digits, `absent`, `closed` when it is in a folder that the check service cannot open, `not-mounted` when it is behind an automount that is not mounted, or `unreadable` when the helper cannot read it for another reason |
 | 14 | `yes` when the UID is below `UID_MIN`, 1000 when no file sets it, else `no` |
 | 15 | `yes` when the account owns its home folder, else `root` when root owns it. `no` for any other owner, and `-` when field 13 has no mode |
 
@@ -1257,7 +1276,7 @@ These facts exit 1 when:
 
 An account can make its own home folder unreadable, with a FUSE mount that root cannot enter or a loop of links. `accounts` then prints `unreadable` for that account. The other lines do not change.
 
-A home folder on a network mount that hangs blocks the helper until the mount answers. The caller's timeout ends the read, and a batch loses this fact and every later one. A home folder that is not mounted yet can print `absent`.
+A home folder on a network mount that hangs blocks the helper until the mount answers. The caller's timeout ends the read, and a batch loses this fact and every later one. A home folder in `/etc/fstab` that is not mounted yet can print `absent`. With an automount, it prints `not-mounted`, and the helper does not start the mount.
 
 When `/etc/login.defs` has no `ENV_SUPATH`, `root_path` lists the built-in folders of `su` and `login` instead: `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. The programs of the two distributions differ, so the list holds the folders of all of them.
 

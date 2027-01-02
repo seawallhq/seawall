@@ -112,7 +112,7 @@ pub(crate) const READS: &[(&str, Kind, &[&str])] = &[
     ("gateway", Tests(&["gateway_tests"]), &[SKIP, "range/plants.toml"]),
     ("gateway", Tests(&[]), &["scripts/verify_chain.py"]),
     ("helper", Tests(&["helper", "seawall_helper"]), &[
-        SKIP, "crates/protocol/tests/", "helper/seawall-fix-ssh@.service",
+        SKIP, "crates/protocol/tests/", "helper/seawall-fix-ssh@.service", "helper/seawall-read-ssh@.service",
     ]),
     ("helper", Tests(&["binary"]), &[SKIP]),
     ("helper", Tests(&["refused_input"]), &["docs/designs/check_library.md"]),

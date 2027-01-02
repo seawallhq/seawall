@@ -4,6 +4,9 @@
 //! as the unit of `helper/` gives it. So do the services of the SSH fix and the firewall fix and those of
 //! their undo timers, before a request or a change. The firewall reader needs this most: without its right, `nft` of
 //! Ubuntu 20.04 prints no rules and exits 0.
+//!
+//! Each of them also refuses to run when a mount that the server makes later can still arrive. The limits
+//! of a unit cover only the mounts that are there at the start.
 
 use std::path::{Path, PathBuf};
 
@@ -114,7 +117,7 @@ fn note(open: PathBuf) -> String {
 }
 
 /// The rights of this process, and the first mount that takes writes and must not. Every other right that is
-/// not as the unit gives it is an error.
+/// not as the unit gives it is an error, and so is a mount of the server that can still arrive.
 fn open_mount(service: Service) -> Result<Option<PathBuf>, String> {
     let (account, capabilities) = match service {
         Service::Check => (CHECK_ACCOUNT, 0),
@@ -130,16 +133,21 @@ fn open_mount(service: Service) -> Result<Option<PathBuf>, String> {
     };
     let (status, passwd) = (read("/proc/self/status"), read("/etc/passwd"));
     rights_of(&status, &passwd, account, capabilities)
-        .and_then(|()| match service {
-            Service::Files | Service::ReadFirewall => {
-                only_incoming(Path::new("/run")).map(|()| None)
-            }
-            Service::Fix(Kind::Ssh) => only_bound(Path::new("/"), SSH_FOLDERS)
-                .and_then(|()| other_writes(&Mounts::of_this_process()?, &SSH_WRITES)),
-            Service::Fix(_) => only_bound(Path::new("/"), FIREWALL_FOLDERS).map(|()| None),
-            _ => Ok(None),
-        })
+        .and_then(|()| places_of(service, &Mounts::of_this_process()?))
         .map_err(|what| format!("sandbox_missing: {what}"))
+}
+
+/// The part of [`open_mount`] about the mounts and the folders of the service.
+fn places_of(service: Service, mounts: &Mounts) -> Result<Option<PathBuf>, String> {
+    stays_as_it_is(mounts)?;
+    match service {
+        Service::Files | Service::ReadFirewall => only_incoming(Path::new("/run")).map(|()| None),
+        Service::Fix(Kind::Ssh) => {
+            only_bound(Path::new("/"), SSH_FOLDERS).map(|()| other_writes(mounts, &SSH_WRITES))
+        }
+        Service::Fix(_) => only_bound(Path::new("/"), FIREWALL_FOLDERS).map(|()| None),
+        _ => Ok(None),
+    }
 }
 
 /// The text of a file. One that cannot be read gives an empty text, which has no line that a check needs.
@@ -245,18 +253,23 @@ fn only_bound(root: &Path, folders: &Bound) -> Result<(), String> {
     Ok(())
 }
 
-/// The first mount that takes writes besides the folders `writes`, whose links systemd follows. An error when
-/// a mount of the server can still arrive. The unit closes only the mounts that are there at the start of
-/// the service.
-fn other_writes(mounts: &Mounts, writes: &[&str]) -> Result<Option<PathBuf>, String> {
-    if let Some(folder) = mounts.joined() {
-        return Err(format!(
+/// Whether no mount that the server makes later can arrive. The limits of a unit cover only the mounts that
+/// are there at the start of the service, so a later one would be open to it.
+fn stays_as_it_is(mounts: &Mounts) -> Result<(), String> {
+    match mounts.joined() {
+        Some(folder) => Err(format!(
             "a new mount of the server can arrive in {}",
             folder.display()
-        ));
+        )),
+        None => Ok(()),
     }
+}
+
+/// The first mount that takes writes besides the folders `writes`, whose links systemd follows. The other
+/// services do not ask this: `ProtectSystem=strict` leaves `/root`, `/dev` and `/run/user` open to them.
+fn other_writes(mounts: &Mounts, writes: &[&str]) -> Option<PathBuf> {
     let open = mounts.writable_besides(&mounts.real(writes));
-    Ok(open.map(Path::to_path_buf))
+    open.map(Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -423,19 +436,43 @@ mod tests {
         }
     }
 
-    /// The faults: a folder that the unit of the SSH fix must close takes writes, also one that `/home` is a
-    /// link to, or a mount that comes later can arrive.
+    /// The fault: a service goes on although a mount that the server makes later can arrive in it.
+    #[test]
+    fn a_later_mount_stops_every_service_with_limits() {
+        let mounts = |tag: &str| {
+            let text = format!("1 0 0:1 / / ro {tag}- ext4 /dev/vda rw\n");
+            Mounts::parse(&text).unwrap()
+        };
+        let why = "a new mount of the server can arrive in /";
+        for service in [
+            Service::Check,
+            Service::Files,
+            Service::ReadSsh,
+            Service::ReadFirewall,
+            Service::Fix(Kind::Ssh),
+            Service::Fix(Kind::Firewall),
+        ] {
+            for tag in ["shared:1 ", "master:1 "] {
+                let refused = places_of(service, &mounts(tag));
+                assert_eq!(refused, Err(why.to_string()), "{}", service.name());
+            }
+        }
+        assert_eq!(places_of(Service::Check, &mounts("")), Ok(None));
+    }
+
+    /// The fault: a folder that the unit of the SSH fix must close takes writes, also one that `/home` is a
+    /// link to.
     #[test]
     fn a_folder_that_takes_writes_stops_the_ssh_fix() {
-        let line = |id: usize, folder: &str, options: &str, tag: &str| {
-            format!("{id} 1 0:{id} / {folder} {options} {tag}- ext4 /dev/vda rw\n")
+        let line = |id: usize, folder: &str, options: &str| {
+            format!("{id} 1 0:{id} / {folder} {options} - ext4 /dev/vda rw\n")
         };
         let mut good = "1 0 0:1 / / ro - ext4 /dev/vda rw\n".to_string();
         for (i, folder) in SSH_WRITES.iter().enumerate() {
-            good += &line(i + 2, folder, "rw", "");
+            good += &line(i + 2, folder, "rw");
         }
         let judged = |text: &str| other_writes(&Mounts::parse(text).unwrap(), &SSH_WRITES);
-        assert_eq!(judged(&good), Ok(None));
+        assert_eq!(judged(&good), None);
         // The unit closes the folder that a link names, so a changed unit has a mount there.
         for folder in [
             "/etc",
@@ -446,20 +483,18 @@ mod tests {
             "/srv/home",
             "/usr",
         ] {
-            let with = |options, tag| judged(&format!("{good}{}", line(9, folder, options, tag)));
-            let open = with("rw", "").unwrap();
+            let with = |options| judged(&format!("{good}{}", line(9, folder, options)));
+            let open = with("rw");
             assert_eq!(open, Some(PathBuf::from(folder)));
             // The fix stops there, and its undo only says so.
             let why = format!("sandbox_missing: {folder} is not read-only");
             assert_eq!(closed(open.clone()), Err(why));
             let line = format!("{folder} is not read-only. The undo goes on");
             assert_eq!(open.map(note), Some(line));
-            let joined = format!("a new mount of the server can arrive in {folder}");
-            assert_eq!(with("ro", "master:1 "), Err(joined));
-            assert_eq!(with("ro", ""), Ok(None));
+            assert_eq!(with("ro"), None);
         }
         let open_root = good.replace("/ / ro", "/ / rw");
-        assert_eq!(judged(&open_root), Ok(Some(PathBuf::from("/"))));
+        assert_eq!(judged(&open_root), Some(PathBuf::from("/")));
         assert_eq!(closed(None), Ok(()));
         // systemd puts the folder of the service at the target of a link.
         let dir = std::env::temp_dir().canonicalize().unwrap();
@@ -468,10 +503,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::os::unix::fs::symlink("data", dir.join("tmp")).unwrap();
         let (link, data) = (dir.join("tmp"), dir.join("data"));
-        let mount = line(2, data.to_str().unwrap(), "rw", "");
+        let mount = line(2, data.to_str().unwrap(), "rw");
         let mounts = Mounts::parse(&format!("1 0 0:1 / / ro - ext4 /dev/vda rw\n{mount}")).unwrap();
-        assert_eq!(other_writes(&mounts, &[link.to_str().unwrap()]), Ok(None));
-        assert_eq!(other_writes(&mounts, &["/tmp"]), Ok(Some(data)));
+        assert_eq!(other_writes(&mounts, &[link.to_str().unwrap()]), None);
+        assert_eq!(other_writes(&mounts, &["/tmp"]), Some(data));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

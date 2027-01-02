@@ -138,6 +138,8 @@ pub(crate) struct Fake {
     pub(crate) folders: HashMap<PathBuf, Vec<String>>,
     /// Files and folders that the helper may not open.
     pub(crate) denied: HashSet<PathBuf>,
+    /// Paths behind an automount that is not mounted, for `stat` and `lstat`.
+    pub(crate) not_mounted: HashSet<PathBuf>,
     /// Paths that lead to the null device.
     pub(crate) null: HashSet<PathBuf>,
     /// Paths that lead to a named pipe.
@@ -200,6 +202,7 @@ impl Fake {
             unreadable: HashSet::new(),
             folders: HashMap::new(),
             denied: HashSet::new(),
+            not_mounted: HashSet::new(),
             null: HashSet::new(),
             pipes: HashSet::new(),
             sockets: HashSet::new(),
@@ -302,6 +305,11 @@ impl Fake {
 
     pub(crate) fn denied(mut self, path: &str) -> Self {
         self.denied.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn not_mounted(mut self, path: &str) -> Self {
+        self.not_mounted.insert(PathBuf::from(path));
         self
     }
 
@@ -485,8 +493,10 @@ impl Host for Fake {
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
         self.read.borrow_mut().push(path.to_path_buf());
-        if self.null.contains(path) || self.pipes.contains(path) || self.folders.contains_key(path)
-        {
+        if self.null.contains(path) {
+            return Err(FsError::NullDevice);
+        }
+        if self.pipes.contains(path) || self.folders.contains_key(path) {
             return Err(FsError::NotRegular);
         }
         if self.sockets.contains(path) {
@@ -523,6 +533,9 @@ impl Host for Fake {
     }
 
     fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        if self.not_mounted.contains(path) {
+            return Err(FsError::NotMounted);
+        }
         if self.unreadable.contains(path) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
@@ -591,6 +604,9 @@ impl Host for Fake {
     }
 
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        if self.not_mounted.contains(path) {
+            return Err(FsError::NotMounted);
+        }
         self.stated.borrow_mut().push(path.to_path_buf());
         // A `.` at the end needs the right to enter the folder.
         let text = path.to_string_lossy();

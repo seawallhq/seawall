@@ -62,6 +62,8 @@ pub mod signature;
 #[path = "../../cli/tests/support/skip.rs"]
 mod skip;
 #[cfg(target_os = "linux")]
+mod sshd_sight;
+#[cfg(target_os = "linux")]
 mod tries;
 pub mod way_in;
 #[cfg(target_os = "linux")]

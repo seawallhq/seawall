@@ -17,6 +17,8 @@
 # ProtectKernelTunables=, ProtectControlGroups= and RestrictSUIDSGID= are not here, because they break
 # the empty /run or the safe open of a file on older releases.
 #
+# MountFlags=private keeps out each mount that the machine makes later, as in seawall-check@.service.
+#
 # RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-files@*'" shows each call.
 
 [Unit]
@@ -35,6 +37,7 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 AmbientCapabilities=CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict
+MountFlags=private
 ReadOnlyPaths=-/dev/shm -/dev/mqueue
 ReadOnlyPaths=/proc/sys /sys
 TemporaryFileSystem=/run:ro

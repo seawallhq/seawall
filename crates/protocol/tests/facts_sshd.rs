@@ -9,7 +9,7 @@ use protocol::facts::Fact;
 use protocol::parse::ParseError;
 use protocol::parse::sshd::{
     Effective, MAX_INCLUDE_DEPTH, MAX_INCLUDES, MatchFlags, effective, host_keys, match_flags,
-    match_keywords, option, password_login,
+    match_keywords, opened, option, password_login,
 };
 
 use common::{
@@ -317,6 +317,8 @@ fn sshd_match_flags_lines() {
         ("Match User x\nPasswordAuthentication no\n", none),
         ("Match User x\nKbdInteractiveAuthentication yes\n", k),
         ("Match User x\nChallengeResponseAuthentication yes\r\n", k),
+        ("Match User x\nPasswordAuthentication yes\x0c\n", p),
+        ("Match User x\n\rPasswordAuthentication\r=\ryes\n", p),
         (
             "Match=all\nchallengeresponseauthentication \"yes\" extra\n",
             k,
@@ -335,9 +337,14 @@ fn sshd_match_flags_lines() {
         "Port=\n",
         "Port   \n",
         "Port\"22\"\n",
+        "Port 22\0\n",
+        "\x0cPort 22\n",
         "Include \"\"\n",
+        "Include # a\n",
         "Include a\"b\n",
         "Include \"a\n",
+        // sshd takes these quotes away, so the file is not the one of this name.
+        "Include 'a'\n",
     ] {
         assert_eq!(flags(text), Err(ParseError(LINE_FORM)), "{text:?}");
     }
@@ -383,7 +390,7 @@ fn sshd_match_flags_includes() {
     // A relative pattern is under /etc/ssh/. A pattern with no file is skipped. Quotes are removed.
     let mut seen = Vec::new();
     let got = match_flags(
-        "Include rel.conf \"none/*.conf\"\n",
+        "Include rel.conf \"none/*.conf\" # don't read \"a b\"\n",
         expander(&files, &mut seen),
     );
     assert_eq!(
@@ -720,4 +727,49 @@ fn no_secret_in_any_output() {
         }
         outputs
     });
+}
+
+/// The faults: a place that sshd opens is not in the list, or a line that names one in another form counts as
+/// read.
+#[test]
+fn opened_gives_every_place_that_sshd_opens() {
+    let paths = |text: &str| {
+        let opened = opened(text);
+        let all = [opened.includes, opened.host_keys, opened.certificates].concat();
+        (all.join(" "), opened.whole)
+    };
+    for (text, want) in [
+        ("Include /a/*.conf b.conf\n", "/a/*.conf /etc/ssh/b.conf"),
+        ("\t include=\"/a/b\" \r\n", "/a/b"),
+        ("INCLUDE = /a\nMatch all\nInclude /b\n", "/a /b"),
+        (
+            "HostKey /k\nHostCertificate c/k\nHostKeyAgent /s\n",
+            "/k /c/k",
+        ),
+        ("HostKey none\nHostKey NONE\n#Include /a\n\nPort 22\n", ""),
+        // sshd refuses the last line in a Match block, and not what is after it.
+        ("Port\nMatch User a\nPort 22\nInclude /a\n", "/a"),
+        // The blanks of sshd. A form feed is one only at the end, and no `\r` stands between two values.
+        ("Include /a\x0c\nHostKey /k \x0c\t\r\x0c\n", "/a /k"),
+        ("\rInclude\r/a\nInclude\r=\r/b\n", "/a /b"),
+        ("Include /a\r/b\nInclude /c\x0c/d\n", "/a\r/b /c\x0c/d"),
+        // A word that starts with `#` ends the values. Inside a word, it is a part of the path.
+        ("HostKey /k # don't \"a b\"\n", "/k"),
+        ("Include /a #~/b /c\nHostCertificate /c#d # /e\n", "/a /c#d"),
+    ] {
+        assert_eq!(paths(text), (want.to_string(), true), "{text:?}");
+    }
+    for (text, want) in [
+        ("Include \"/a b\" /c\n", "/c"),
+        ("Include '/a'\nInclude /c\n", "/c"),
+        ("Include /a\\ b\n", "/etc/ssh/b"),
+        ("Include ~/a \"\"\n", ""),
+        ("\"Include\" /a\nHostKey /k\n", "/k"),
+        ("Include\"/a\"\n", ""),
+        ("Include\x0c/a\n\x0cInclude /b\n", ""),
+        // sshd ends a line at a NUL and joins the next one to it.
+        ("Include /a\0\nInclude /c\n", "/c"),
+    ] {
+        assert_eq!(paths(text), (want.to_string(), false), "{text:?}");
+    }
 }

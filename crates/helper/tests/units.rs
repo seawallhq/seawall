@@ -72,11 +72,12 @@ const FIREWALL_READ: [&str; 23] = [
     "/proc/1/mountinfo",
 ];
 
-const FIREWALL_LIMITS: [&str; 28] = [
+const FIREWALL_LIMITS: [&str; 29] = [
     "User=seawall-fix-firewall",
     "Group=seawall-fix-firewall",
     "NoNewPrivileges=yes",
     "ProtectSystem=strict",
+    "MountFlags=private",
     "RootDirectory=/etc/seawall-target/root",
     "PrivateTmp=yes",
     "PrivateDevices=yes",

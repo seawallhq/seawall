@@ -109,8 +109,8 @@ pub trait Target: SigEnv {
     fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>>;
     /// The text of `/proc/1/mountinfo`, or `None` when it cannot be read.
     fn mounts(&self) -> Option<String>;
-    /// Whether this process sees every file that the configuration of the SSH server names. Only the
-    /// service of the SSH fix has places that it cannot see.
+    /// Whether this process sees every file that the configuration of the SSH server names. The service of the
+    /// SSH fix has places that it cannot see, and nobody sees a place behind an automount that is not mounted.
     fn ssh_config_in_sight(&self) -> Result<(), String>;
     /// The longest wait for the locks of a mode, the timer's own reverse left out, [`LOCK_WAIT`].
     fn lock_wait(&self) -> Duration;
@@ -271,10 +271,9 @@ impl Target for RealTarget {
     }
 
     fn ssh_config_in_sight(&self) -> Result<(), String> {
-        match self.limited {
-            Some(Kind::Ssh) => judge_look(run::run_this_or_leave(&[LOOK], LOOK_WAIT)),
-            _ => Ok(()),
-        }
+        look_words(self.limited).map_or(Ok(()), |words| {
+            judge_look(run::run_this_or_leave(words, LOOK_WAIT))
+        })
     }
 
     fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>> {
@@ -325,13 +324,25 @@ fn host_with(limited: Option<Kind>, sshd_wait: Duration) -> RealHost {
     host
 }
 
-/// The mode of the helper with which an `apply` in the service of the SSH fix looks at the `Include` lines. Only
-/// the helper itself uses it.
+/// The mode of the helper with which an SSH fix looks at the files that the configuration of the SSH server
+/// names. Only the helper itself uses it.
 pub const LOOK: &str = "look";
+/// The word after [`LOOK`] when the fix runs in no service.
+pub const BY_HAND: &str = "by-hand";
+
+/// The words of the look of an SSH fix, in the service of a kind or by hand. The services of the other kinds have
+/// no such fix.
+fn look_words(limited: Option<Kind>) -> Option<&'static [&'static str]> {
+    match limited {
+        Some(Kind::Ssh) => Some(&[LOOK]),
+        None => Some(&[LOOK, BY_HAND]),
+        Some(Kind::Account | Kind::Firewall) => None,
+    }
+}
 
 /// Does the work of [`LOOK`], in the process that [`Target::ssh_config_in_sight`] starts.
-pub fn look() -> Result<(), String> {
-    inspect::ssh_config_in_sight(&RealHost::limited())
+pub fn look(service: bool) -> Result<(), String> {
+    inspect::ssh_config_in_sight(service)
 }
 
 /// The result of a run of [`LOOK`], which exits 0, or prints its reason and exits 1.
@@ -348,7 +359,7 @@ fn judge_look(run: Result<Output, RunError>) -> Result<(), String> {
         Err(e) => format!("the look did not start: {e}"),
     };
     Err(format!(
-        "the Include lines of sshd cannot be followed: {why}"
+        "the configuration of sshd cannot be followed: {why}"
     ))
 }
 
@@ -886,13 +897,21 @@ mod tests {
         assert!(other.unwrap().success());
     }
 
+    /// The fault: a fix by hand looks at nothing before it writes, or looks for the folders of the unit.
+    #[test]
+    fn an_ssh_fix_looks_in_its_service_and_by_hand() {
+        assert_eq!(look_words(Some(Kind::Ssh)), Some(&["look"][..]));
+        assert_eq!(look_words(None), Some(&["look", "by-hand"][..]));
+        assert_eq!(look_words(Some(Kind::Firewall)), None);
+    }
+
     /// The fault: `apply` goes on after a look that gave no result.
     #[test]
     fn only_a_look_that_ends_well_lets_apply_go_on() {
         let ended = |code, text: &str| judge_look(Ok(Output::new(code, text.into())));
         let failed = |kind: std::io::ErrorKind| judge_look(Err(RunError(kind.into())));
         let cannot = |why: &str| {
-            let start = "the Include lines of sshd cannot be followed: ";
+            let start = "the configuration of sshd cannot be followed: ";
             Err(format!("{start}{why}"))
         };
         assert_eq!(ended(Some(0), ""), Ok(()));

@@ -410,6 +410,7 @@ The text output has these lines, in this order:
     When the scan of a clean check left out folders, the line names them: `<target> <check> clean, without /srv/data`.
     It names at most three folders and gives the number of the others, such as `without /a, /b, /c and 4 more`.
     After `cannot_tell`, the line ends with the file and the line on the target.
+    For a home folder that is not mounted, there is no file and no line.
     A gate entry has no check id, and neither has the target line of "The check operation".
     Their line has `-` in its place.
     The states and reasons are in "The check operation".
@@ -485,6 +486,7 @@ A later complete run that gives the target line ends the full check.
 The text output has one line for each pair, sorted by target name and then check id.
 Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason.
 After `cannot_tell`, the line ends with the file and the line on the target.
+For a home folder that is not mounted, there is no file and no line.
 When checks of the library have no rule for the release of a target, `<target> <n> checks of the library have no rule for this release` stands before the lines of the target.
 For one check, it is `<target> 1 check of the library has no rule for this release`.
 The number comes from the newest `check` or `retest` line that gives the release.
@@ -2332,6 +2334,8 @@ The reasons of `check_failed` are:
     The `detail` of the read names the file and the line, such as `/etc/profile line 12`.
     That line can be one that Debian or Ubuntu ships, and the cause is then an earlier line or another file.
     [helper/install.md](../helper/install.md), "The account and login files", lists the lines that the helper knows and these cases.
+    `accounts-home-exists` and `accounts-home-owner-mode` have this reason for another cause: the home folder of a login account is behind an automount that is not mounted.
+    The line of that account in the value of `accounts` has the word `not-mounted`.
 *   `deadline`: a read passed its deadline, and no read is a finding.
 *   `unexpected_value`: the helper printed a value that the fact cannot print.
 *   `owner_lookup_failed`: the scan found files whose owner or group got no answer, and none whose owner or group does not exist.

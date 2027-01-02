@@ -354,6 +354,8 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     So a failed fix puts the earlier file back before systemd ends the service.
     It then reloads the SSH server, but only when `sshd -t` accepts the earlier file in its time.
     `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
+    It also looks for a `HostKey` or `HostCertificate` behind such an automount, in the service and in a run by hand.
+    So the refusal comes before the change, and there is nothing to take back.
     This look gets at most 15 seconds.
     An undo does not follow the lines, because it only puts the earlier file back.
     For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.
@@ -458,6 +460,10 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
     With no answer about the timer, `apply` changes nothing.
 *   The undo service has the sandbox lines of the fix, and a test compares the two files.
     It has no limit of time, because nothing starts it again.
+*   Its mounts are private, as those of the SSH fix.
+    So a mount that the server makes while the service runs does not arrive in it.
+    An automount below a folder of the unit is not started, so neither the fix nor the undo waits for it.
+    When a folder that the unit binds is itself an automount, systemd mounts it before the helper runs, and no code of the helper can prevent that.
 *   The service cannot make the folders above its own.
     So the operator makes the table folder, the two folders of the kind and the two lock files at the install.
 *   The fix and the undo compare their rights with those of the unit first, with the names in `/`, `/proc` and `/run`, and a difference gives `sandbox_missing: <what>`.
@@ -527,7 +533,29 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     The unit of the check service mounts most folders read-only, so `mount` there gives other options than the target has.
 *   The check service and the three readers compare their rights with those of their units before they read a request: the user ids, the groups, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader and the firewall reader, the names in `/run`.
     The firewall reader needs this check most: without its right, `nft` of Ubuntu 20.04 prints no rules and exits 0.
+    They also look for a mount that a later one of the server can reach.
     A difference gives `sandbox_missing: <what>` and exit 1.
+*   The mounts of the check service and of the three readers are private, so a later mount of the server does not arrive.
+    These four services do not look for a mount that takes writes, as the SSH fix does.
+    `ProtectSystem=strict` leaves `/root`, `/dev` and `/run/user` as they are, and the file reader hides `/home`.
+    So that look stops them on a normal server.
+*   A look at a path behind an automount that is not mounted starts the mount and waits for it before Linux 6.19.
+    A later kernel gives "permission denied" in a private mount namespace, and that reads as a closed folder.
+    So the helper refuses such a path before it asks the kernel, in every service and as root.
+    The error is neither "missing" nor "denied": no fact takes it as an absent value, and the check service asks no reader.
+    `accounts` is the exception, because one home folder must not end the read of every other account: its line has `not-mounted`.
+*   `sshd -T` skips an `Include` file that it cannot open, and still exits 0.
+    So the SSH reader, and the helper as root, first follow every `Include`, `HostKey` and `HostCertificate` line.
+    With no `HostKey` line, they follow the default host keys, because each can be a link.
+    When one goes behind such an automount, `sshd -T` does not run.
+    The unit of the SSH reader hides `/boot` and other places, so an `Include` that goes to one has the same result in that service.
+    A test compares the list in the helper with the unit.
+    A host key there does not stop `sshd -T`, because `sshd` fails when it can load none.
+    The reason of the fact then names each hidden host key.
+    The unit names the folder and no file in it.
+    To hide a file there, systemd starts an automount at `/boot` and waits for the mount.
+    When the look cannot follow every line, one such automount outside `/proc` and `/sys` is enough.
+    In the service of the SSH reader, `sshd -T` then never runs, because a line can go to a hidden place.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
     A call that reads a file or a folder gets at most 10 seconds, and every inner call ends 120 seconds after the start, or after 400 seconds for a `scan` and the facts after it.

@@ -14,7 +14,7 @@ use protocol::parse::limits;
 use protocol::parse::pam::{self, Lookup};
 use protocol::tables::{ConfigFile, ConfigParser, config_file, has_pam_service, is_audit_plugin};
 
-use crate::fsops::{FsError, Kind, Loops};
+use crate::fsops::{self, FsError, Kind, Loops};
 use crate::inspect::{Cannot, Host, no_known_name, package_version};
 
 /// The folders of the PAM files, in the order in which `libpam` looks.
@@ -287,16 +287,16 @@ fn absolute(path: &str) -> Read<()> {
 /// last name is a match, and then a file that cannot be read.
 fn find(host: &dyn Host, path: &str, loops: Loops) -> Read<Found> {
     absolute(path)?;
+    // The programs read the first forms in more than one way, and a class depends on the locale of each.
+    if !fsops::one_reading(path) || path.contains("[:") {
+        return Err(PATTERN);
+    }
     let Some(meta) = path.find(['*', '?', '[']) else {
         return Ok(match host.kind(Path::new(path)).map_err(|_| FILE)? {
             Some(_) => Found::Files(vec![PathBuf::from(path)]),
             None => Found::NoFile,
         });
     };
-    // `Host::glob_existing` reads these forms in another way than the C library does.
-    if path.contains('\\') || path.contains("[:") {
-        return Err(PATTERN);
-    }
     let folder = &path[..=path[..meta].rfind('/').unwrap_or(0)];
     if names(host, folder)?.is_none() {
         return Ok(Found::NoFolder);
@@ -778,6 +778,8 @@ mod tests {
             "$IncludeConfig d/*.conf",
             "$IncludeConfig a.conf",
             "$IncludeConfig /d/[[:alpha:]]",
+            "$IncludeConfig /d/[^a]*.conf",
+            "$IncludeConfig /d/a\\.conf",
         ] {
             assert_eq!(imtcp(main(line)), cannot(PATTERN), "{line}");
         }

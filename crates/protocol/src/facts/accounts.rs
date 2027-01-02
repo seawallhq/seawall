@@ -50,7 +50,11 @@ pub(super) const GROUPS: FactRecord = FactRecord {
 };
 
 /// The words in the place of the mode of a home folder.
-const NO_HOME_MODE: &[&str] = &["absent", "closed", "unreadable"];
+const NO_HOME_MODE: &[&str] = &["absent", "closed", HOME_NOT_MOUNTED, "unreadable"];
+
+/// The word for a home folder behind an automount that is not mounted. No check takes it as a finding or
+/// as clean.
+pub const HOME_NOT_MOUNTED: &str = "not-mounted";
 
 /// A number of days: a decimal, or `-1` for an empty field.
 const DAYS: FieldForm = FieldForm::Number(|word| word == "-1" || valid_count(word), -1, MAX_COUNT);
@@ -162,7 +166,7 @@ mod tests {
                 (15, YES_OR_NO, NOT_YES_NO),
             ],
         );
-        for word in ["absent", "closed", "unreadable"] {
+        for word in ["absent", "closed", "not-mounted", "unreadable"] {
             let no_mode = with(&with(good, 13, word), 15, "-");
             assert!(Fact::Accounts.can_print(&no_mode));
             assert!(!Fact::Accounts.can_print(&with(&no_mode, 15, "yes")));

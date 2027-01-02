@@ -1,10 +1,14 @@
 //! The case `check-service`: what the check service, its three readers and the root service of the reads
 //! give and can do on a real machine, and what the services of the firewall fix and of the SSH fix can do.
-//! Its four parts are the values, which are those of the helper as root, the refusals, the calls that
+//! Its five parts are the values, which are those of the helper as root, the refusals, the file systems that
+//! are mounted later or not at all, the calls that
 //! the helper refuses to the programs of an SSH fix or a firewall fix, and an attack program in the place of the helper. The
 //! scripts that run on a machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
 //! is Linux only, as the range is.
 
+use std::collections::BTreeMap;
+
+use checks::{Context, Library, ReadKey, ReadOutcome, State};
 use protocol::batch::{Entry, EntryStatus, parse_output};
 use protocol::facts::Fact;
 use protocol::tables::{
@@ -22,6 +26,10 @@ pub const CALL_SCRIPT: &str = include_str!("check_service/call.pl");
 pub const REFUSALS_SCRIPT: &str = include_str!("check_service/refusals.sh");
 /// The services with a limit that is missing or a right too many.
 pub const SANDBOX_SCRIPT: &str = include_str!("check_service/sandbox.sh");
+/// What the services see of a file system that is mounted later, and of one that is not mounted.
+pub const MOUNTS_SCRIPT: &str = include_str!("check_service/mounts.sh");
+/// The seconds that the slow mount of [`MOUNTS_SCRIPT`] takes. A script may run for 60 seconds.
+pub const SLOW_MOUNT: &str = "15";
 /// The calls that reach another process or make one wait, in the place of a program that the SSH fix, the
 /// firewall fix or the undo of one starts.
 pub const REACH_SCRIPT: &str = include_str!("check_service/reach.sh");
@@ -276,17 +284,22 @@ pub const SANDBOX: &str = "\
 check: 1 seawall-helper: sandbox_missing: CapInh
 check: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-check
 check: 1 seawall-helper: sandbox_missing: Seccomp
+check: 1 seawall-helper: sandbox_missing: a new mount of the server can arrive in /
 read /etc/shadow: 1 seawall-helper: sandbox_missing: CapInh
 read /etc/shadow: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-files
 read /etc/shadow: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-files
 read /etc/shadow: 1 seawall-helper: sandbox_missing: /run is not empty
+read /etc/shadow: 1 seawall-helper: sandbox_missing: a new mount of the server can arrive in /
 sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sandbox_missing: CapInh
+sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sandbox_missing: a new mount of the server can arrive in /
 firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: CapInh
 firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: /run is not empty
+firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: a new mount of the server can arrive in /
 fix-firewall: 1 seawall-helper: sandbox_missing: CapInh
 fix-firewall: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-fix-firewall
 fix-firewall: 1 seawall-helper: sandbox_missing: /proc has another name than the unit gives it
 fix-firewall: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
+fix-firewall: 1 seawall-helper: sandbox_missing: a new mount of the server can arrive in /
 fix-ssh: 1 seawall-helper: sandbox_missing: CapInh
 fix-ssh: 1 seawall-helper: sandbox_missing: CapInh
 fix-ssh: 1 seawall-helper: sandbox_missing: the user id is not that of root
@@ -300,7 +313,114 @@ undo-ssh: seawall-helper: sandbox_missing: /proc has another name than the unit 
 undo-ssh: the state is there
 undo-ssh: seawall-helper: /srv is not read-only. The undo goes on
 undo-ssh: the state is gone
+undo-firewall: seawall-helper: sandbox_missing: a new mount of the server can arrive in /
+undo-firewall: the state is there
+undo-firewall: the table is there
+undo-firewall: the state is gone
+undo-firewall: the table is gone
 ";
+
+/// The lines of [`MOUNTS_SCRIPT`] without those for the log and the value of `accounts`.
+pub const MOUNTS: &str = "\
+check: it does not see the later mount
+files: it does not see the later mount
+read-ssh: it does not see the later mount
+read-firewall: it does not see the later mount
+fix-firewall: it does not see the later mount
+undo-firewall: it does not see the later mount
+check without MountFlags=: it sees the later mount
+files without MountFlags=: it sees the later mount
+read-ssh without MountFlags=: it sees the later mount
+read-firewall without MountFlags=: it sees the later mount
+fix-firewall without MountFlags=: it sees the later mount
+undo-firewall without MountFlags=: it sees the later mount
+service accounts: 0 not-mounted -
+service sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a place that the service hides
+service ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a place that the service hides
+service sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a place that the service hides
+the facts of the service: no wait
+the facts of the service: home.mount is inactive
+the facts of the service: srv-seawall_range_slow.mount is inactive
+the facts of the service: usr-lib-seawall_range_slow.mount is inactive
+root accounts: 0 not-mounted -
+root sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
+root ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
+root sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
+the facts of root: no wait
+the facts of root: home.mount is inactive
+the facts of root: srv-seawall_range_slow.mount is inactive
+the facts of root: usr-lib-seawall_range_slow.mount is inactive
+the table is there
+the firewall fix: no wait
+the firewall fix: home.mount is inactive
+the firewall fix: srv-seawall_range_slow.mount is inactive
+the firewall fix: usr-lib-seawall_range_slow.mount is inactive
+the undo of the firewall fix: no wait
+the undo of the firewall fix: home.mount is inactive
+the undo of the firewall fix: srv-seawall_range_slow.mount is inactive
+the undo of the firewall fix: usr-lib-seawall_range_slow.mount is inactive
+the table is gone
+";
+
+/// The checks that read the home folders of `accounts`.
+const HOME_CHECKS: [&str; 2] = ["accounts-home-exists", "accounts-home-owner-mode"];
+
+/// Checks the output of [`MOUNTS_SCRIPT`]: exactly the lines of [`MOUNTS`], and with the line of the planted
+/// account, which comes once from the service and once from root, neither of [`HOME_CHECKS`] can tell. Gives the
+/// lines for the log.
+pub fn mounts(output: &str) -> Result<Vec<String>, String> {
+    let (mut log, mut values, mut rest) = (Vec::new(), Vec::new(), String::new());
+    for line in output.lines() {
+        if let Some(line) = line.strip_prefix("log ") {
+            log.push(line.to_string());
+        } else if let Some(value) = line.strip_prefix("value ") {
+            values.push(value);
+        } else {
+            rest += &format!("{line}\n");
+        }
+    }
+    same_text(&rest, MOUNTS)?;
+    if values.len() != 2 {
+        return Err(format!("{} lines of the account", values.len()));
+    }
+    let accounts = ReadKey {
+        fact: Fact::Accounts,
+        words: Vec::new(),
+    };
+    let library = Library::built_in().map_err(|e| format!("the library: {e}"))?;
+    for (value, id) in values.iter().flat_map(|v| HOME_CHECKS.map(|id| (v, id))) {
+        let check = library.check(id).ok_or_else(|| format!("no check {id}"))?;
+        let read = ReadOutcome::Complete(value.to_string());
+        let evaluation = check.evaluate(&Context {
+            distribution: Some("debian 13"),
+            reads: &BTreeMap::from([(accounts.clone(), read)]),
+            requirements: &BTreeMap::new(),
+            today: "2026-01-01",
+            advisories: None,
+        });
+        if evaluation.state != State::CheckFailed
+            || evaluation.reason.as_deref() != Some("cannot_tell")
+        {
+            return Err(format!(
+                "{id} with {value:?}: {:?} {:?}",
+                evaluation.state, evaluation.reason
+            ));
+        }
+    }
+    Ok(log)
+}
+
+/// Whether a script printed exactly these lines. The error names the first one that differs.
+fn same_text(got: &str, want: &str) -> Result<(), String> {
+    let ended = |text: &'static str| [text].into_iter();
+    let (got, want) = (got.lines().chain(ended("the end")), want.lines());
+    for (got, want) in got.zip(want.chain(ended("the end"))) {
+        if got != want {
+            return Err(format!("{got:?}, not {want:?}"));
+        }
+    }
+    Ok(())
+}
 
 /// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name
 /// at the end of the line.
@@ -597,10 +717,12 @@ pub mod linux {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::fixes::all_of;
+    use crate::fixes::linux::{Reader, VALID_FOR, now};
+    use crate::fixes::{all_of, apply_words, persist_block};
+    use crate::linux::approver_key;
     use crate::tools::{Ctx, Outcome, Role};
     use crate::way_in::linux::Machine;
-    use crate::with_put_back;
+    use crate::{host_key_fingerprint, plan_id, signed_input, with_put_back};
 
     /// How often the values are compared. A service that starts between the two batches changes a fact.
     const TRIES: usize = 3;
@@ -640,18 +762,25 @@ pub mod linux {
         }
     }
 
-    /// `check-service` on all machines at the same time: the values, the refusals, the calls and the
-    /// attack program. Each part puts the machine back, also after a failure. A failure on one machine
+    /// `check-service` on all machines at the same time: the values, the refusals, the
+    /// mounts, the calls and the attack program. Each part puts the machine back, also after a failure. A failure on one machine
     /// does not stop the others.
     pub async fn check_service(ctx: &mut Ctx) -> Result<Outcome, String> {
         let ctx = &*ctx;
         let machines = ctx.of(&[Role::Default, Role::Clean, Role::Planted]);
+        let (reader, approver) = (Reader::new(ctx)?, approver_key(&ctx.run)?);
+        let (reader, approver) = (&reader, &approver);
         let on_each = machines.iter().map(async |machine| {
             let timed = Timed {
                 on: Machine::new(ctx, &machine.name)?,
                 longest: Cell::default(),
             };
-            let result = on_one(&timed).await;
+            let host_key = host_key_fingerprint(&reader.target(&machine.name)?.host_key);
+            let id = plan_id("mounts");
+            let block = persist_block(&machine.name, &host_key, &id, now()? + VALID_FOR);
+            let input = signed_input(&block, approver)?;
+            let input = String::from_utf8(input).map_err(|e| format!("the signed block: {e}"))?;
+            let result = on_one(&timed, [&apply_words(&block), &id, &input]).await;
             let (took, script) = timed.longest.get();
             timed.say(&format!(
                 "the longest script took {} seconds ({script})",
@@ -663,17 +792,17 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    /// The case on one machine.
-    async fn on_one(on: &Timed) -> Result<(), String> {
+    /// The case on one machine. `fix` is the command, the plan id and the input of a signed firewall fix.
+    async fn on_one(on: &Timed, fix: [&str; 3]) -> Result<(), String> {
         // An earlier run can have left something.
         on.script("back.sh", BACK_SCRIPT, &[]).await?;
-        let result = parts(on).await;
+        let result = parts(on, fix).await;
         let back = on.script("back.sh", BACK_SCRIPT, &[]).await.map(drop);
         with_put_back(result, back)?;
         on.on.install_is_whole().await
     }
 
-    async fn parts(on: &Timed) -> Result<(), String> {
+    async fn parts(on: &Timed, [apply, id, input]: [&str; 3]) -> Result<(), String> {
         on.script("plant.sh", PLANT_SCRIPT, &[]).await?;
         let lines = lines();
         let batch = lines.join("\n");
@@ -712,24 +841,16 @@ pub mod linux {
         let sandbox = on.script("sandbox.sh", SANDBOX_SCRIPT, &[CALL_SCRIPT]);
         same_text(&sandbox.await?, SANDBOX)?;
         on.script("back.sh", BACK_SCRIPT, &[]).await?;
+        let words = [SLOW_MOUNT, apply, id, input];
+        let seen = on.script("mounts.sh", MOUNTS_SCRIPT, &words);
+        for line in mounts(&seen.await?)? {
+            on.say(&line);
+        }
         let reach = on.script("reach.sh", REACH_SCRIPT, &[REACH_PROGRAM]);
         same_text(&reach.await?, REACH)?;
         let words = [PROBE_SCRIPT, CALLER_SCRIPT];
         for line in attacks(&on.script("attack.sh", ATTACK_SCRIPT, &words).await?)? {
             on.say(line);
-        }
-        Ok(())
-    }
-
-    fn same_text(got: &str, want: &str) -> Result<(), String> {
-        for (got, want) in got
-            .lines()
-            .chain(["the end"])
-            .zip(want.lines().chain(["the end"]))
-        {
-            if got != want {
-                return Err(format!("{got:?}, not {want:?}"));
-            }
         }
         Ok(())
     }
@@ -906,6 +1027,29 @@ mod tests {
         }
     }
 
+    /// The faults: a service that sees a later mount passes, or a check that calls a home folder clean or wrong
+    /// although nobody looked at it.
+    #[test]
+    fn a_mount_that_is_seen_or_judged_fails() {
+        let line = |home: &str| {
+            format!("value seawall-range 1001 1001 /bin/sh locked 0 99999 7 -1 -1 no yes {home}\n")
+        };
+        let idle = line("not-mounted no -");
+        let output = |values: &[&str]| format!("log a took 1 ms\n{MOUNTS}{}", values.concat());
+        let log = vec!["a took 1 ms".to_string()];
+        assert_eq!(mounts(&output(&[&idle, &idle])), Ok(log));
+        for bad in [
+            line("closed no -"),
+            line("absent no -"),
+            line("0700 no yes"),
+        ] {
+            assert!(mounts(&output(&[&idle, &bad])).is_err(), "{bad}");
+        }
+        assert!(mounts(&output(&[&idle])).is_err());
+        let seen = output(&[&idle, &idle]).replacen("does not see", "sees", 1);
+        assert!(mounts(&seen).is_err());
+    }
+
     /// The fault: a script stops a unit or removes a folder that a plant made, such as the firewall of a clean
     /// machine or the files of the planted web server.
     #[test]
@@ -917,7 +1061,13 @@ mod tests {
             lines.flat_map(move |line| line.split(move |c| !in_name(c)))
         };
         let plants = include_str!("../../../range/plants.toml");
-        for script in [REFUSALS_SCRIPT, REACH_SCRIPT, ATTACK_SCRIPT, BACK_SCRIPT] {
+        for script in [
+            REFUSALS_SCRIPT,
+            MOUNTS_SCRIPT,
+            REACH_SCRIPT,
+            ATTACK_SCRIPT,
+            BACK_SCRIPT,
+        ] {
             for word in words(script).filter(|word| word.contains("seawall-range")) {
                 let unit = format!("{}.service", word.trim_end_matches(".service"));
                 let below = format!("{word}/");

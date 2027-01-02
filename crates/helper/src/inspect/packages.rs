@@ -8,6 +8,7 @@ use protocol::parse::dpkg_status;
 use protocol::tables::Program;
 
 use super::{Budget, Cannot, Host, MAX_LISTED_FILES, exit_code, no_known_name};
+use crate::fsops::FsError;
 
 /// The most bytes of the status file and the journal together. A real status file has about 900
 /// bytes for each package.
@@ -17,6 +18,12 @@ const MAX_DPKG_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const DPKG_FORMAT: &str = "-f=${db:Status-Status} ${Version}\n";
 
 pub(crate) fn package_version(host: &dyn Host, name: &str) -> Result<String, Cannot> {
+    // dpkg-query would start an automount that its files are behind, or give an error that names none.
+    if let Some(status) = names::DPKG_STATUS.get(host.family())
+        && matches!(host.lstat(Path::new(status)), Err(FsError::NotMounted))
+    {
+        return Err(Cannot::new("dpkg-query failed"));
+    }
     let out = match exit_code(host, Program::DpkgQuery, &["-W", DPKG_FORMAT, name]) {
         (Some(0), out) => out,
         // dpkg-query exits 1 when no package matches the name.
@@ -98,6 +105,20 @@ mod tests {
 
     const DPKG_STATUS: &str = names::DPKG_STATUS.debian;
     const DPKG_JOURNAL: &str = names::DPKG_JOURNAL.debian;
+
+    /// The fault: `dpkg-query` starts the mount of its files, or its error for a file that it cannot open reads as
+    /// a package that is not there.
+    #[test]
+    fn a_status_file_that_is_not_mounted_is_not_asked_for() {
+        let fake = Fake::new().program(&dpkg("sudo"), 1, "");
+        let read = |fake: &Fake| fake.read(Fact::PackageVersion, Some("sudo"));
+        assert_eq!(read(&fake), Ok("not-installed".to_string()));
+        let fake = Fake::new()
+            .program(&dpkg("sudo"), 1, "")
+            .not_mounted(DPKG_STATUS);
+        assert_eq!(read(&fake), Err("dpkg-query failed".to_string()));
+        assert!(fake.ran.borrow().is_empty());
+    }
 
     /// A new folder under the system's temporary folder, removed on drop.
     struct Folder(PathBuf);

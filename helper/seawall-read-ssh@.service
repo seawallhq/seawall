@@ -11,10 +11,15 @@
 # It can read every file that it sees, also the private host keys, and it has the network, because a
 # ListenAddress can hold a host name. An Include can name a file in any folder, and sshd skips a missing
 # one without a word. So InaccessiblePaths= names only what sshd never needs, and the four directives
-# that seawall-check@.service leaves out are not here either.
+# that seawall-check@.service leaves out are not here either. It names /boot and not the closed files in it:
+# to hide a file there, systemd would start an automount at /boot and wait for it. When an Include goes to
+# a place of these lines, the helper answers with an error. It has the list too, and a test compares them.
 #
 # It has an account of its own. With the account of another reader, each could open the files that the
 # other one's unit hides through /proc/<pid>/root. No other unit may use this account.
+#
+# MountFlags=private keeps out each mount that the machine makes later, and ReadOnlyPaths=-/home starts no
+# automount at /home, as in seawall-check@.service.
 #
 # RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-read-ssh@*'" shows each call.
 
@@ -34,11 +39,13 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 AmbientCapabilities=CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict
+MountFlags=private
 ReadOnlyPaths=-/dev/shm -/dev/mqueue
 ReadOnlyPaths=/proc/sys /sys
+ReadOnlyPaths=-/home
 InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak
-InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot/grub/grub.cfg -/var/lib/seawall-target
-InaccessiblePaths=-/etc/pki/tls/private -/boot/grub2/grub.cfg -/boot/grub2/user.cfg
+InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot -/var/lib/seawall-target
+InaccessiblePaths=-/etc/pki/tls/private
 DevicePolicy=closed
 RestrictNamespaces=yes
 RestrictRealtime=yes

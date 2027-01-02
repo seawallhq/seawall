@@ -81,6 +81,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   `accounts-system-no-shell` leaves out `seawall-read` and `seawall-write`, because their forced command needs their shell. It also leaves out `root`, `sync`, `shutdown` and `halt`.
 *   The checks named `accounts-existing-*` cover every account with a password, `root` and system accounts included. The checks of `INACTIVE` and the `PASS_` keys cover the accounts that you make later. A maximum age on an old password can expire it at once.
 *   `accounts-root-umask` and `accounts-shell-timeout` can end as `check_failed` with the reason `cannot_tell`. "When a check cannot tell" below says what to do.
+*   `accounts-home-exists` and `accounts-home-owner-mode` end the same way for a home folder that is not mounted.
 *   `accounts-root-umask` reads shell files only. It does not see a umask that only PAM sets, so it is a finding on such a server too.
 *   A login shell is any shell but `nologin` and `false` in `/usr/sbin`, `/sbin`, `/usr/bin` or `/bin`.
 *   `accounts-shadow-group-empty` finds a primary group by the group id 42, which Debian and Ubuntu reserve for `shadow`. When `shadow` has another id on your server, the check sees its members only.
@@ -90,6 +91,10 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
 
 #### When a check cannot tell
+
+The reason `cannot_tell` has two causes: a line in the login files of `root`, or a home folder that is not mounted.
+
+For a home folder, `accounts-home-exists` and `accounts-home-owner-mode` name no account. Run `seawall-helper inspect accounts` as `root` on the server, and look for the lines with `not-mounted`. The first word of such a line is the account, and `getent passwd <account>` shows its home folder. Open that folder, so that the server mounts it, and run the check again. The rest of this section is about the login files of `root`.
 
 `accounts-root-umask` and `accounts-shell-timeout` read the login files of `root` and do not run them. The helper knows a list of lines. At any other line it stops, because that line can change the umask or `TMOUT` in a way that the helper cannot see. Both checks then have the state `check_failed` and the reason `cannot_tell`. One line is enough for both, also when it can change only one of the two values. The helper also stops at some lines that Debian or Ubuntu ships. An earlier line or another file can change what these lines do.
 

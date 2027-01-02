@@ -1,7 +1,7 @@
 //! The reads of `ssh_password_login`, `sshd_option`, `sshd_host_keys` and `sshd_match_keywords`.
 //! `sshd_option` and `sshd_host_keys` run `sshd -T`, and `sshd_match_keywords` reads `sshd_config` and its `Include` files.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -10,15 +10,15 @@ use protocol::tables::Program;
 
 use super::file_meta::lines_of;
 use super::{Cannot, Host, run_ok, run_ok_bytes};
-use crate::fsops::{FsError, Loops, matches_name};
-use crate::mounts::{Mounts, Place};
-
-/// The main sshd configuration file.
-const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+use crate::fsops::{self, FsError, Loops};
+use crate::mounts::{Mounts, Sight};
+use crate::sshd_sight::SSHD_CONFIG;
 
 const SSHD_FILE: &str = "an sshd configuration file cannot be read";
 
 const SSHD_FOLDER: &str = "a folder of an sshd Include line cannot be read";
+
+const SSHD_PATTERN: &str = "an sshd Include line has a pattern that the helper does not read";
 
 const SSHD_T_FAILED: &str = "sshd -T failed";
 
@@ -29,20 +29,23 @@ fn sshd_t(host: &dyn Host) -> Result<String, Cannot> {
 
 /// The text of the main sshd configuration file.
 fn sshd_config(host: &dyn Host) -> Result<String, Cannot> {
-    host.read_config(Path::new(SSHD_CONFIG))
-        .map_err(|_| Cannot::new(SSHD_FILE))
+    fsops::as_sshd(host.read_config(Path::new(SSHD_CONFIG))).map_err(|_| Cannot::new(SSHD_FILE))
 }
 
 /// The texts of the files that an `Include` pattern matches. A pattern with no file gives none, and
-/// a folder on its way that cannot be read is an error. A path that goes through a link to itself
+/// a folder on its way that cannot be read is an error. So is a pattern that `sshd` can read in another way
+/// than the helper, because the files of `sshd` would then be missing here. A path that goes through a link to itself
 /// that a wildcard finds has no match, as for `sshd`. No more files are read than the scan needs to
 /// refuse them.
 fn sshd_include(host: &dyn Host, pattern: &str) -> Result<Vec<String>, ParseError> {
     host.glob_existing(pattern, Loops::Skip)
-        .map_err(|_| ParseError(SSHD_FOLDER))?
+        .map_err(|e| match e {
+            FsError::Pattern => ParseError(SSHD_PATTERN),
+            _ => ParseError(SSHD_FOLDER),
+        })?
         .iter()
         .take(sshd::MAX_INCLUDES + 1)
-        .map(|path| host.read_config(path).map_err(|_| ParseError(SSHD_FILE)))
+        .map(|path| fsops::as_sshd(host.read_config(path)).map_err(|_| ParseError(SSHD_FILE)))
         .collect()
 }
 
@@ -65,10 +68,11 @@ pub(super) fn in_sight(host: &dyn Host, mounts: &Mounts, hidden: &[&str]) -> Res
     let cannot = |what: &str| format!("the Include lines of sshd cannot be followed: {what}");
     let mut folders = mounts.real(hidden);
     folders.extend(hidden.iter().map(PathBuf::from));
+    let list = |folder: &Path| host.list_config(folder);
     let sight = Sight {
-        host,
         mounts,
         hidden: folders,
+        list: &list,
     };
     let mut out_of_sight = None;
     if !matches!(sight.misses(SSHD_CONFIG), Ok(false)) {
@@ -90,63 +94,6 @@ pub(super) fn in_sight(host: &dyn Host, mounts: &Mounts, hidden: &[&str]) -> Res
         )),
         (None, Err(ParseError(what))) => Err(cannot(what)),
         (None, Ok(_)) => Ok(()),
-    }
-}
-
-/// What the service of the SSH fix can see.
-struct Sight<'a> {
-    host: &'a dyn Host,
-    mounts: &'a Mounts,
-    /// The folders that the unit replaces, with their links followed and as they are written.
-    hidden: Vec<PathBuf>,
-}
-
-impl Sight<'_> {
-    /// Whether a path or a pattern of an `Include` can go to a place that is out of sight.
-    fn misses(&self, pattern: &str) -> Result<bool, FsError> {
-        let parts: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
-        self.misses_below(Path::new("/"), &parts)
-    }
-
-    /// The same for the names that are left below the folder `at`.
-    fn misses_below(&self, at: &Path, parts: &[&str]) -> Result<bool, FsError> {
-        let is_pattern = |part: &&str| part.contains(['*', '?', '[', '\\']);
-        let known = parts.iter().position(is_pattern);
-        let (known, rest) = parts.split_at(known.unwrap_or(parts.len()));
-        // All the names at once, because an automounter can have its mount some folders further down.
-        let at = match self.mounts.place(&at.join(known.join("/")), &self.hidden)? {
-            Place::OutOfSight => return Ok(true),
-            Place::Missing => return Ok(false),
-            Place::At(path) => path,
-        };
-        let Some((first, rest)) = rest.split_first() else {
-            return Ok(false);
-        };
-        for name in self.names(&at, first)? {
-            if self.misses_below(&at.join(name), rest)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// The names in the folder that a part of a pattern can match. A set or a `\` counts as a match of
-    /// every name, so no other reading of it than here can hide a place. As in the C library, only a part
-    /// that starts with a dot matches a name with a leading one.
-    fn names(&self, at: &Path, part: &str) -> Result<Vec<String>, FsError> {
-        let mut names = match self.host.list_config(at) {
-            Ok(names) => names,
-            Err(e) if e.is_missing() => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        names.extend([".", ".."].map(str::to_string));
-        let every = part.contains(['[', '\\']);
-        let dots = part.starts_with(['.', '\\']);
-        names.retain(|name| {
-            (dots || !name.starts_with('.'))
-                && (every || matches_name(OsStr::new(part), OsStr::new(name)))
-        });
-        Ok(names)
     }
 }
 
@@ -422,6 +369,25 @@ mod tests {
         );
     }
 
+    /// The fault: `sshd` reads a file that lets passwords in, and the helper finds none for its pattern.
+    #[test]
+    fn a_pattern_of_an_include_finds_the_file_of_sshd_or_is_an_error() {
+        let base = std::env::temp_dir().join(format!("seawall-sshd-set-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("a.conf"), "Port 22\n").unwrap();
+        let read = |pattern: &str| {
+            let pattern = format!("{}/{pattern}", base.display());
+            sshd_include(&RealHost::new(), &pattern).map_err(|e| e.0)
+        };
+        for pattern in ["[[:alpha:]].conf", "[!b]*.conf"] {
+            assert_eq!(read(pattern).unwrap(), ["Port 22\n"], "{pattern}");
+        }
+        for pattern in ["[^b]*.conf", "a\\.conf", "\u{fffd}.conf"] {
+            assert_eq!(read(pattern), Err(SSHD_PATTERN), "{pattern}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// A link to itself next to the folder of the file does not hide the file, as for `sshd`.
     #[test]
     fn sshd_include_skips_a_looping_link() {
@@ -641,6 +607,26 @@ mod tests {
             fake.read(Fact::SshdMatchKeywords, None).unwrap(),
             "banner\nkbdinteractiveauthentication"
         );
+    }
+
+    /// The fault: a drop-in that somebody switched off with a link to the null device ends both facts.
+    #[test]
+    fn a_drop_in_that_is_the_null_device_is_empty() {
+        let off = "/etc/ssh/d/off.conf";
+        let fake = || {
+            let config = "Include d/*.conf\nMatch User x\nBanner none\n";
+            let fake = Fake::new().file(SSHD_CONFIG, config);
+            let fake = fake.matching("/etc/ssh/d/*.conf", &[off]);
+            fake.program("sshd -T", 0, &effective("no no yes"))
+        };
+        for (fact, want) in [
+            (Fact::SshdMatchKeywords, "banner"),
+            (Fact::SshPasswordLogin, "disabled"),
+        ] {
+            assert_eq!(fake().null(off).read(fact, None).unwrap(), want);
+            // Another device or a pipe can have lines.
+            assert!(fake().pipe(off).read(fact, None).is_err());
+        }
     }
 
     #[test]

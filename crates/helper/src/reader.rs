@@ -23,6 +23,7 @@ use protocol::tables::{
 
 use crate::family;
 use crate::fsops::{self, FsError, Meta};
+use crate::mounts::Mounts;
 use crate::way_in::{MAX_INNER_ANSWER, Service};
 
 const SHADOW: &str = "/etc/shadow";
@@ -81,22 +82,30 @@ impl List {
 
     /// `read <path>`: the answer with the bytes of the file.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        self.read_in(Path::new("/"), path, family::of_this_system())
+        let mounts = Mounts::of_this_process()?;
+        self.read_in(Path::new("/"), path, family::of_this_system(), &mounts)
     }
 
     /// `meta <folder id>`: the answer with the entries of the folder.
     pub fn meta(&self, id: &str) -> Result<Vec<u8>, String> {
         let folder = meta_folder(self.folders, id, family::of_this_system())
             .ok_or("the folder is not on the list")?;
-        meta_in(Path::new("/"), folder)
+        meta_in(Path::new("/"), folder, &Mounts::of_this_process()?)
     }
 
     /// [`read`](Self::read) in the folder `root`, which is `/` outside the tests.
-    fn read_in(&self, root: &Path, path: &str, family: Option<Family>) -> Result<Vec<u8>, String> {
+    fn read_in(
+        &self,
+        root: &Path,
+        path: &str,
+        family: Option<Family>,
+        mounts: &Mounts,
+    ) -> Result<Vec<u8>, String> {
         if !(self.gives)(path, family) {
             return Err("the path is not on the list".to_string());
         }
-        let opened = fsops::read_with_meta(&under(root, path), MAX_BYTES);
+        let file = under(root, path);
+        let opened = seen(mounts, &file).and_then(|()| fsops::read_with_meta(&file, MAX_BYTES));
         let Some((meta, mut bytes)) = there(opened)? else {
             return Ok(ABSENT.to_vec());
         };
@@ -113,12 +122,20 @@ impl List {
 }
 
 /// [`List::meta`] in the folder `root`. An entry is `<mode in octal> <owner> <group> <name>` and a zero
-/// byte, which no name holds.
-fn meta_in(root: &Path, folder: &str) -> Result<Vec<u8>, String> {
-    let Some((meta, entries)) = there(fsops::list_meta(&under(root, folder)))? else {
+/// byte, which no name holds. An entry that is an automount with nothing mounted on it has the mode and the
+/// owner of the automounter, so there is no answer then.
+fn meta_in(root: &Path, folder: &str, mounts: &Mounts) -> Result<Vec<u8>, String> {
+    let path = under(root, folder);
+    let listed = seen(mounts, &path).and_then(|()| fsops::list_meta(&path));
+    let Some((meta, entries)) = there(listed)? else {
         return Ok(ABSENT.to_vec());
     };
     visible(meta)?;
+    for (name, _) in &entries {
+        if let Ok(true) = mounts.hides_entry(&path.join(name)) {
+            there(Err::<(), _>(FsError::NotMounted))?;
+        }
+    }
     let mut answer = FOUND.to_vec();
     for (name, meta) in entries {
         let fields = format!("{:o} {} {} ", meta.raw_mode(), meta.uid, meta.gid);
@@ -142,8 +159,18 @@ fn there<T>(result: Result<T, FsError>) -> Result<Option<T>, String> {
     match result {
         Ok(found) => Ok(Some(found)),
         Err(FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(FsError::NotRegular) => Err(NOT_REGULAR.to_string()),
+        Err(FsError::NotRegular | FsError::NullDevice) => Err(NOT_REGULAR.to_string()),
+        Err(e @ (FsError::NotMounted | FsError::Pattern)) => Err(format!("it is {e}")),
         Err(FsError::Io(e)) => Err(format!("it cannot be opened: {e}")),
+    }
+}
+
+/// Refuses a path behind an automount that is not mounted. The open would start the mount, or give an error
+/// that looks like a closed file.
+fn seen(mounts: &Mounts, path: &Path) -> Result<(), FsError> {
+    match mounts.hides(path) {
+        Ok(true) => Err(FsError::NotMounted),
+        _ => Ok(()),
     }
 }
 
@@ -224,11 +251,19 @@ mod tests {
         }
 
         fn read_from(&self, service: Service, path: &str) -> Result<Option<Vec<u8>>, String> {
-            let answer = List::of(service)
-                .unwrap()
-                .read_in(&self.0, path, Some(Family::Debian))?;
+            let answer = List::of(service).unwrap().read_in(
+                &self.0,
+                path,
+                Some(Family::Debian),
+                &mounts(""),
+            )?;
             Ok(file_of(&answer)?.map(<[u8]>::to_vec))
         }
+    }
+
+    /// The mounts of a server with these lines more.
+    fn mounts(more: &str) -> Mounts {
+        Mounts::parse(&format!("1 0 0:1 / / ro - ext4 /dev/vda rw\n{more}")).unwrap()
     }
 
     impl Drop for Root {
@@ -337,12 +372,40 @@ mod tests {
         assert!(refused.starts_with("it cannot be opened"), "{refused}");
     }
 
+    /// The faults: a reader opens a path behind an automount that is not mounted, or it gives the mode of the
+    /// automounter for an entry that is one.
+    #[test]
+    fn a_path_that_is_not_mounted_is_not_opened() {
+        let root = Root::new("auto");
+        root.file("/etc/sudoers.d/a", "x", 0o600);
+        root.file("/etc/ssl/private/data/x", "x", 0o600);
+        let why = Err("it is behind an automount that is not mounted".to_string());
+        let auto = |path: &str| {
+            let point = under(&root.0, path);
+            mounts(&format!("2 1 0:2 / {} rw - autofs x rw\n", point.display()))
+        };
+        let read = |mounts: &Mounts| {
+            let files = List::of(Service::Files).unwrap();
+            files.read_in(&root.0, "/etc/sudoers.d/a", Some(Family::Debian), mounts)
+        };
+        let meta = |mounts: &Mounts| meta_in(&root.0, "/etc/ssl/private", mounts);
+        for point in ["/etc", "/etc/sudoers.d"] {
+            assert_eq!(read(&auto(point)), why, "{point}");
+        }
+        for point in ["/etc", "/etc/ssl/private", "/etc/ssl/private/data"] {
+            assert_eq!(meta(&auto(point)), why, "{point}");
+        }
+        // One further down changes nothing here.
+        let below = auto("/etc/ssl/private/data/x");
+        assert!(read(&below).is_ok() && meta(&below).is_ok());
+    }
+
     /// The fault: a folder that cannot be read looks empty, or a name in it is lost.
     #[test]
     fn the_reader_describes_the_entries_of_a_folder() {
         let root = Root::new("meta");
         let folder = "/etc/ssl/private";
-        let entries = || folder_of(&meta_in(&root.0, folder)?);
+        let entries = || folder_of(&meta_in(&root.0, folder, &mounts(""))?);
         assert_eq!(entries(), Ok(None));
         root.file("/etc/ssl/private/a b\n", "key", 0o640);
         let path = under(&root.0, folder);
@@ -367,7 +430,7 @@ mod tests {
         assert!(entries().is_err());
         root.mode(&path, 0o700);
         symlink(&path, under(&root.0, "/etc/audit")).unwrap();
-        assert!(meta_in(&root.0, "/etc/audit").is_err());
+        assert!(meta_in(&root.0, "/etc/audit", &mounts("")).is_err());
         let list = |service| List::of(service).unwrap();
         assert!(list(Service::Files).meta("../etc").is_err());
         // The file reader hides the folder of the drop-ins, and it would call it absent.

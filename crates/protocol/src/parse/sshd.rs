@@ -202,7 +202,7 @@ fn unquote(v: &str) -> &str {
 /// gives no text. The helper does the globbing and the reading.
 ///
 /// The records of one file are handled in order, as `ssh_scan` does, so an `Include` before a bad
-/// line is followed first. Per file: leading blanks and trailing blanks, tabs and `\r` are cut,
+/// line is followed first. Per file: blanks, tabs and `\r` are cut at both ends, and a form feed at the end,
 /// blank and `#` lines are skipped, and the keyword is `^[A-Za-z0-9]+`, lower-cased, followed by
 /// `=` (with optional blanks) or by blanks and a value. `Match` starts the match part of the file,
 /// which lasts to its end, as in sshd. An `Include` inside it is refused. So are includes that nest
@@ -286,11 +286,37 @@ enum Record<'a> {
     Includes(Vec<&'a str>, Option<ParseError>),
 }
 
+/// The blanks of `sshd` at the start of a line and after a keyword. Between two values, only the first two are.
+const BLANKS: [char; 3] = [' ', '\t', '\r'];
+
+/// A line without what `sshd` cuts from it: a form feed goes only at the end. `None` for a line with a NUL, because
+/// `sshd` ends it there and joins the next one to it.
+fn trimmed(raw: &str) -> Option<&str> {
+    let line = raw
+        .trim_start_matches(BLANKS)
+        .trim_end_matches([' ', '\t', '\r', '\x0c']);
+    (!raw.contains('\0')).then_some(line)
+}
+
+/// The values after a keyword: after blanks, after one `=`, or after both. `None` when none of them is there.
+fn after_keyword(after: &str) -> Option<&str> {
+    let blanks = after.trim_start_matches(BLANKS);
+    match blanks.strip_prefix('=') {
+        Some(values) => Some(values.trim_start_matches(BLANKS)),
+        None => (blanks.len() < after.len()).then_some(blanks),
+    }
+}
+
+/// The values of a line, still with their quotes. `sshd` ends them at a word that starts with `#`.
+fn values(text: &str) -> impl Iterator<Item = &str> {
+    fields(text)
+        .into_iter()
+        .take_while(|word| !word.starts_with('#'))
+}
+
 /// Reads one line: the record it gives, with `in_match` updated, or the error of its form.
 fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseError> {
-    let line = raw
-        .trim_start_matches([' ', '\t'])
-        .trim_end_matches([' ', '\t', '\r']);
+    let line = trimmed(raw).ok_or(LINE_FORM)?;
     if line.is_empty() || line.starts_with('#') {
         return Ok(Record::None);
     }
@@ -302,15 +328,7 @@ fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseErro
         return Err(LINE_FORM);
     }
     let kw = line[..kw_len].to_ascii_lowercase();
-    let after = &line[kw_len..];
-    let blanks = after.trim_start_matches([' ', '\t']);
-    let rest = if let Some(v) = blanks.strip_prefix('=') {
-        v.trim_start_matches([' ', '\t'])
-    } else if blanks.len() < after.len() {
-        blanks
-    } else {
-        return Err(LINE_FORM);
-    };
+    let rest = after_keyword(&line[kw_len..]).ok_or(LINE_FORM)?;
     if rest.is_empty() {
         return Err(LINE_FORM);
     }
@@ -323,17 +341,19 @@ fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseErro
             if *in_match {
                 return Err(INCLUDE_IN_MATCH);
             }
-            let mut values = Vec::new();
-            for v in fields(rest) {
+            let mut patterns = Vec::new();
+            for v in values(rest) {
                 let v = unquote(v);
-                if v.is_empty() || v.contains('"') {
+                if v.is_empty() || v.contains(['"', '\'']) {
                     // The values before this one are followed first, as the shell follows the
                     // records that the awk program printed before its error.
-                    return Ok(Record::Includes(values, Some(LINE_FORM)));
+                    return Ok(Record::Includes(patterns, Some(LINE_FORM)));
                 }
-                values.push(v);
+                patterns.push(v);
             }
-            Ok(Record::Includes(values, None))
+            // sshd refuses a line with no value.
+            let error = patterns.is_empty().then_some(LINE_FORM);
+            Ok(Record::Includes(patterns, error))
         }
         _ if *in_match => Ok(Record::InMatch(kw, rest)),
         _ => Ok(Record::None),
@@ -389,6 +409,64 @@ where
         }
     }
     Ok(())
+}
+
+/// The places that a configuration text makes sshd open.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// The patterns of the `Include` lines, each absolute.
+    pub includes: Vec<String>,
+    /// The paths of the `HostKey` lines, each absolute.
+    pub host_keys: Vec<String>,
+    /// The paths of the `HostCertificate` lines, each absolute.
+    pub certificates: Vec<String>,
+    /// Whether every line could be read. With a line that could not, sshd may open another place too.
+    pub whole: bool,
+}
+
+/// The places that one configuration text names, also inside a `Match` block and after a line with an error.
+/// It judges no line: where [`match_flags`] stops, `sshd -T` can still go on and skip a file that it cannot
+/// see.
+pub fn opened(text: &str) -> Opened {
+    let mut opened = Opened {
+        whole: true,
+        ..Opened::default()
+    };
+    for line in lines(text) {
+        let Some(line) = trimmed(line) else {
+            opened.whole = false;
+            continue;
+        };
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let end = line.find(|c: char| !c.is_ascii_alphanumeric());
+        let (keyword, rest) = line.split_at(end.unwrap_or(line.len()));
+        let after = after_keyword(rest);
+        // A keyword in quotes, or with a quote right after it.
+        if keyword.is_empty() || !rest.is_empty() && after.is_none() {
+            opened.whole = false;
+            continue;
+        }
+        let (places, folder) = match keyword.to_ascii_lowercase().as_str() {
+            "include" => (&mut opened.includes, "/etc/ssh/"),
+            // sshd runs in `/`.
+            "hostkey" => (&mut opened.host_keys, "/"),
+            "hostcertificate" => (&mut opened.certificates, "/"),
+            _ => continue,
+        };
+        for word in values(after.unwrap_or_default()) {
+            let place = unquote(word);
+            if place.is_empty() || place.contains(['"', '\'', '\\']) || place.starts_with('~') {
+                opened.whole = false;
+            } else if place.starts_with('/') {
+                places.push(place.to_string());
+            } else if folder != "/" || !place.eq_ignore_ascii_case("none") {
+                places.push(format!("{folder}{place}"));
+            }
+        }
+    }
+    opened
 }
 
 /// The fact's value: `enabled` when the global `passwordauthentication` is yes, when the global
